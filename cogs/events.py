@@ -69,8 +69,10 @@ COMMAND_CHANNEL_ID = 1429796227192459264
 # Imported rather than copied: a second literal would silently disagree the
 # day the panel moves.
 COMMAND_CHANNEL_IDS = {COMMAND_CHANNEL_ID, PANEL_CHANNEL_ID}
-# ...and only by members holding one of these roles.
-ALLOWED_ROLE_IDS = {1425977436859797595, 1426194314337189949}
+# ...and only by members holding one of these roles. The third is Event Manager:
+# it grants `/event` and nothing else — the staff panel keeps its own, narrower
+# list in `admin_panel.STAFF_ROLE_IDS`, so this set widening can't open that door.
+ALLOWED_ROLE_IDS = {1425977436859797595, 1426194314337189949, 1551947446483943506}
 
 # Everyone is UK-based, so typed times are always UK local. "Europe/London" is the
 # tz-database name for the UK zone; it auto-handles GMT/BST.
