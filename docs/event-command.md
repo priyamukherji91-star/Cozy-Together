@@ -23,10 +23,15 @@ When you run `/event`, Mittens automatically:
 
 ## Who can use it, and where
 
-- **Roles:** only members holding one of the **two authorised event roles** (see
-  *Admin reference* below for the IDs).
-- **Channel:** only in the **admin command channel**. Run it anywhere else and Mittens
-  refuses with a pointer to the right channel.
+- **Roles:** only members holding one of the **three authorised event roles** (see
+  *Admin reference* below for the IDs). Two are the staff roles; the third is
+  **Event Manager**, which grants this command and nothing else — it does not open
+  the staff panel.
+- **Channel:** in the **admin command channel** or in **#general**. Run it anywhere
+  else and Mittens refuses with a pointer to the right channels. #general is there
+  for Event Managers, who can't see the admin channel; running it in public costs
+  nothing, since every reply to whoever ran it is ephemeral and the only visible
+  message is the announcement.
 
 Everyone else interacts with the **results** (the event, the thread, the announcement,
 the reminder) — they don't run the command.
@@ -88,8 +93,8 @@ Fires **automatically, 60 minutes before** the event starts:
 | Symptom | Fix |
 |---|---|
 | `/event` doesn't appear | Press **Ctrl+R** to refresh Discord; new commands can take a few minutes to show. |
-| "Use this in #…" | You're in the wrong channel — run it in the admin command channel. |
-| "You don't have paws for that 🐾" | Your account doesn't have one of the two authorised roles. |
+| "Use this in #…" | You're in the wrong channel — run it in the admin command channel or #general. |
+| "You don't have paws for that 🐾" | Your account doesn't have one of the three authorised roles. |
 | "That start time is in the past" | Times are **UK time** — make sure you're ahead of UK-now. |
 | "Couldn't read that time" | Use **AM/PM**, e.g. `7:30pm` (not `19:30`). |
 | "That attachment isn't an image" | The `image` slot only takes pictures — leave it empty otherwise. |
@@ -106,8 +111,8 @@ All hardcoded in `cogs/events.py`:
 | Guild | `1425974791516586045` |
 | Events forum channel | `1441764350930063400` |
 | #general (announcement + public reminder) | `1425974792745648252` |
-| Command channel (where `/event` is allowed) | `1429796227192459264` |
-| Authorised role IDs | `1425977436859797595`, `1426194314337189949` |
+| Command channels (where `/event` is allowed) | `1429796227192459264` (admin), `1425974792745648252` (#general) |
+| Authorised role IDs | `1425977436859797595`, `1426194314337189949`, `1551947446483943506` (Event Manager) |
 | Reminder offset | 1 hour before start |
 | Default duration | 120 minutes |
 | Reminder state ledger | `DATA_DIR/events_reminders.json` (Railway volume) |

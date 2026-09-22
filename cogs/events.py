@@ -64,11 +64,15 @@ GENERAL_CHANNEL_ID = 1425974792745648252  # where the announcement is posted
 
 # /event may only be invoked from this channel...
 COMMAND_CHANNEL_ID = 1429796227192459264
+# ...or from #general, which is where Event Managers run it: the admin channel is
+# staff-only, so the role alone would otherwise grant a command with nowhere to
+# use it. Nothing leaks by running it in public — every reply the invoker gets is
+# ephemeral, and the only public message is the announcement, which is the point.
 # The staff panel's button for this runs wherever the panel is posted, and an
 # interaction can't be moved to another channel, so that channel counts too.
 # Imported rather than copied: a second literal would silently disagree the
 # day the panel moves.
-COMMAND_CHANNEL_IDS = {COMMAND_CHANNEL_ID, PANEL_CHANNEL_ID}
+COMMAND_CHANNEL_IDS = {COMMAND_CHANNEL_ID, GENERAL_CHANNEL_ID, PANEL_CHANNEL_ID}
 # ...and only by members holding one of these roles. The third is Event Manager:
 # it grants `/event` and nothing else — the staff panel keeps its own, narrower
 # list in `admin_panel.STAFF_ROLE_IDS`, so this set widening can't open that door.
@@ -286,7 +290,8 @@ class EventsCog(commands.Cog):
         # before send_modal — we get exactly one response (an error OR the popup).
         if interaction.channel is None or interaction.channel.id not in COMMAND_CHANNEL_IDS:
             return await interaction.response.send_message(
-                f"Use this in <#{COMMAND_CHANNEL_ID}>. Mittens is very strict and deeply annoying.",
+                f"Use this in <#{COMMAND_CHANNEL_ID}> or <#{GENERAL_CHANNEL_ID}>. "
+                "Mittens is very strict and deeply annoying.",
                 ephemeral=True,
             )
         if not any(role.id in ALLOWED_ROLE_IDS for role in interaction.user.roles):

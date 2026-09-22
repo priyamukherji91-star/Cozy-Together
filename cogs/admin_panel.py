@@ -52,12 +52,12 @@ separate "Generate a paper" from "Post today's paper".
 
 Three things a button cannot do, and what happens instead:
 
-*Channel-locked commands.* `/event`, the admin `/birthday` commands and the
-`avatar_*` commands each insist on the admin-commands channel, and an
-interaction happens where the panel is. Rather than park those buttons, each of
-those cogs now accepts this channel as well as its own, through one named
-constant. Widening a staff command from one staff channel to two is not a
-permission change.
+*Channel-locked commands.* `/event` (which also takes #general, for the Event
+Manager role), the admin `/birthday` commands and the `avatar_*` commands each
+insist on the admin-commands channel, and an interaction happens where the
+panel is. Rather than park those buttons, each of those cogs now accepts this
+channel as well as its own, through one named constant. Widening a staff
+command from one staff channel to two is not a permission change.
 
 *Uploads.* A Discord modal holds text inputs and nothing else, so "add an
 avatar" asks for the name and dates in a modal and then watches the channel for
