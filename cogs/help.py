@@ -88,15 +88,14 @@ class Help(commands.Cog):
         embed.add_field(
             name="🐾 Pets",
             value=(
-                f"The panel in <#{PET_CARE_CHANNEL_ID}> is the main way in — registering, "
-                "feeding, play, the dex, the board and your own pets, all from "
-                "its buttons. ➕ **Add a pet** takes the photo and the bio "
-                "in one go.\n"
+                f"The panel in <#{PET_CARE_CHANNEL_ID}> is the main way in — the dex, "
+                "your own pets, and ➕ **Add a pet**, which asks for the photo and "
+                "the bio over two quick steps.\n"
                 "`/pet add` — the same thing as a command\n"
                 "`/pet list` — every pet in the server\n"
                 "`/pet remove` — remove one of yours\n"
-                f"Or right-click a photo you posted in <#{PET_PHOTO_CHANNEL_ID}> → "
-                "**Apps** → **This is my pet**"
+                f"Right-click a photo in <#{PET_PHOTO_CHANNEL_ID}> → **Apps** → "
+                "**Pet photo** to put it in your pet's album"
             ),
             inline=False,
         )

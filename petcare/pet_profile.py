@@ -5,13 +5,14 @@
 Both halves of the pet system need this — registration and editing — so it sits
 beside the register rather than inside either cog.
 
-**One form, five boxes.** A Discord modal takes at most five text inputs, so the
-whole bio is one screen rather than a menu of half-forms.
+**Numbered steps, because a modal holds five components.** Adding or editing a
+pet asks for everything — the photo, the name and the five bio fields — which
+is two over the cap, so it is a run of pop-ups (`STEPS`), each one's reply
+carrying the button to the next.
 
 **The name is not in here.** It is the one field with rules of its own — it
-can't be empty and it can't collide with another of your pets — and it is
-changed once in a pet's life, so it has its own small form rather than spending
-one of the five boxes forever.
+can't be empty and it can't collide with another of your pets — so the pet
+panel's first step asks for it beside the photo rather than as a bio field.
 """
 from __future__ import annotations
 
@@ -63,27 +64,32 @@ BIO: tuple[Field, ...] = (
     ),
 )
 
-# What registration asks for when it also has to ask for the name — a modal
-# takes five text inputs and the name is one of them, so these are the four that
-# earn the remaining slots. All short, all one-word answers, and `treat` and
-# `toy` are the two that actually drive something: a pet with a favourite is
-# always fed and played with it.
+# **Every field on a pet must be reachable from the pet panel's Add and Edit.**
+# A Discord modal holds five components and no more, and Discord will not open
+# a second modal off the first one's submit — there has to be a button press in
+# between. So Add and Edit are a run of pop-ups, "Step 1 of N", each one's reply
+# carrying the button to the next.
 #
-# "Personality" is the one left out. It is the long box, the one people stall
-# on, and the only one nothing mechanical reads — so it goes on the button
-# offered straight after registering instead of standing between somebody and
-# their pet existing.
-SIGNUP: tuple[Field, ...] = BIO[:4]
+# Step 1 also carries the photo and the name (two of its five), so it takes
+# three fields here; every later step takes up to five. **Adding a field means
+# adding it to a step, or a new step if they are full** — the panel builds its
+# buttons and its "of N" off this tuple, so nothing else has to change.
+FIRST: tuple[Field, ...] = (BIO[0], BIO[1], BIO[4])
+SECOND: tuple[Field, ...] = (BIO[2], BIO[3])
 
-# What survives when registration also has to ask for the photo — the panel's
-# ➕ button, which starts with nothing in hand. A file upload costs a slot of
-# its own, so the name and the picture take two of the five and these three get
-# the rest.
-#
-# `treat` earns the third over `toy` and "Personality" because it is the one a
-# pet is fed with every single time. Those two are on the button offered the
-# moment the pet exists, which opens this same profile with every box on it.
-BASICS: tuple[Field, ...] = BIO[:3]
+# (what a step asks for, in words for its button; its fields). Step 1 first.
+STEPS: tuple[tuple[str, tuple[Field, ...]], ...] = (
+    ("photo, name & personality", FIRST),
+    ("favourite treat & toy", SECOND),
+)
+
+# Nothing editable may be left out of every step. Checked at import so a new
+# field nobody gave a step fails at boot, not on a member.
+_stepped = {f.key for _, fields in STEPS for f in fields}
+_missing = [f.key for f in BIO if f.key not in _stepped]
+assert not _missing, f"pet bio fields with no pop-up: {_missing}"
+assert len(FIRST) <= 3 and all(len(f) <= 5 for _, f in STEPS[1:]), \
+    "a pet pop-up is over Discord's five components"
 
 # Written by an older two-box profile, never offered for editing again. Kept so
 # a pet nobody has edited since still shows what its owner wrote.
@@ -170,49 +176,12 @@ class ProfileModal(discord.ui.Modal):
         await self._save(interaction, values, name)
 
 
-def bio_modal(save: Saver, pet: pet_registry.Pet | None = None):
-    """Everything editable about a pet, on one screen."""
-    return ProfileModal(
-        BIO, title="Edit bio", save=save, pet=pet, also_clear=("traits",)
-    )
-
-
 def blank_fields(pet: pet_registry.Pet) -> tuple[Field, ...]:
     """The BIO fields with nothing in them yet, in screen order.
 
     BIO only — there is no point offering a field nobody can fill in any more.
     """
     return tuple(f for f in BIO if not (getattr(pet, f.key) or "").strip())
-
-
-def gaps_modal(save: Saver, pet: pet_registry.Pet, *, title: str = "Finish their bio"):
-    """Page two: the boxes registration had no room for, and nothing else.
-
-    Five components is Discord's cap on a form and the photo and the name take
-    two of it, so every registration route leaves something unasked. Asking only
-    for what is actually empty keeps that second screen short — two boxes from
-    the panel, one from the right-click claim, and no screen at all for a route
-    that managed to collect everything.
-    """
-    # Discord will not take a form with nothing on it, and the gaps can close
-    # between the button being handed out and somebody pressing it — a bio
-    # edited from 🐾 Manage my pets in the meantime fills them all. Falling
-    # back to the whole profile keeps that click doing something.
-    fields = blank_fields(pet) or BIO
-    return ProfileModal(
-        fields,
-        title=title,
-        save=save,
-        pet=pet,
-        # Only when the merged box is on screen: clearing the old `traits`
-        # underneath a box nobody was shown would delete what it holds.
-        also_clear=("traits",) if any(f.key == "known_for" for f in fields) else (),
-    )
-
-
-def name_modal(save: Saver, pet: pet_registry.Pet | None = None):
-    """Just the name — its own form, since it has rules the bio fields don't."""
-    return ProfileModal((), title="Rename", save=save, pet=pet, ask_name=True)
 
 
 def age_from(born: str) -> str | None:

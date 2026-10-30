@@ -215,8 +215,8 @@ def may_open(member: discord.Member) -> bool:
     """Anyone who can press anything can open the door.
 
     In practice: the two staff roles, admins, whoever holds Mama Cat or Ghoul,
-    and the owner. This is also what `pet_care.panel_staff_only` and `help.py`
-    ask, so "staff" has one definition and it lives here.
+    and the owner. This is also what `help.py` asks, so "staff" has one
+    definition and it lives here.
     """
     return any(gate(member) for gate in _GATES.values())
 
@@ -1662,8 +1662,8 @@ def _sections() -> tuple[Section, ...]:
                    confirm="Posts a new gate and a new set of role menus, each in its own "
                            "channel, and deletes the ones they replace. Anyone mid-click on "
                            "an old menu will need the new one."),
-            Action("Repost pet panel", "🍖", "admin", "petpanel",
-                   blurb="Put the food bowl back at the bottom of the pet channel — after a purge, mostly."),
+            Action("Repost pet panel", "🐾", "admin", "petpanel",
+                   blurb="Put the pet panel back at the bottom of the pet channel — after a purge, mostly."),
         )),
         Section("Morning News", "📰",
             (
@@ -1721,11 +1721,6 @@ def _sections() -> tuple[Section, ...]:
                        blurb="Hold his picture on one of them, or hand it back to the calendar with 'auto'.",
                        picks=(_AVATAR,)),
             ), blurb="His face: what's up now, what's next, and adding your own."),
-        )),
-        Section("Pets", "🐾", (
-            Action("Top up my treats", "🍬", "staff", "pettreats",
-                   blurb="Refill your own allowance without waiting for midnight. Yours only — "
-                         "there is no version of this that hands somebody else treats."),
         )),
     )
 
