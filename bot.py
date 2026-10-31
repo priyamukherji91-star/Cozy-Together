@@ -61,7 +61,14 @@ intents.guilds = True
 intents.members = True  # required for onboarding & role ops
 intents.message_content = MESSAGE_CONTENT_INTENT  # needed for X/Twitter fixer
 
-bot = commands.Bot(command_prefix="!", intents=intents)
+# Nothing the bot posts pings @everyone, @here or a role unless that one send
+# says otherwise. Some posts are written by OpenAI from chat (the paper, the
+# status ideas), and an echoed "@everyone" there would otherwise really ping.
+bot = commands.Bot(
+    command_prefix="!",
+    intents=intents,
+    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=True),
+)
 
 # ──────────────────────────────────────────────────────────────
 # Cog loaders

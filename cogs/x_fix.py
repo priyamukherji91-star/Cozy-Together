@@ -430,6 +430,7 @@ class XFixCog(commands.Cog):
 
     # ── Debug command ──────────────────────────────────────────────────
     @commands.command(name="fixtest")
+    @commands.has_permissions(manage_guild=True)
     async def fixtest(self, ctx: commands.Context):
         """Find the most recent x.com/twitter.com (or other fixable) link in this channel
         and report how fix_x_links would handle it, including where it would bail out."""

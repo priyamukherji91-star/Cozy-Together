@@ -196,6 +196,12 @@ class StatusRotator(commands.Cog):
         description="Rotate Mittens' status immediately.",
     )
     async def status_now(self, interaction: discord.Interaction):
+        # The same people the staff panel's 🔄 button is for.
+        from cogs.admin_panel import _is_staff  # noqa: PLC0415
+
+        if not isinstance(interaction.user, discord.Member) or not _is_staff(interaction.user):
+            await interaction.response.send_message("You don't have paws for that.", ephemeral=True)
+            return
         await self._set_random_status()
         await interaction.response.send_message(
             "New status set. 🐾",

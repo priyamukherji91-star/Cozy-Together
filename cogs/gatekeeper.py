@@ -26,8 +26,9 @@ COZY_GREMLINS_ID     = 1425978340304621769
 
 ANNOUNCE_CHANNEL_ID  = 1440723935220994048
 
-MAMA_CAT_ROLE_NAME = "Mama Cat"
-GHOUL_ROLE_NAME    = "Ghoul"
+# By ID, not name: a role anyone could create and call "Ghoul" shouldn't open this.
+MAMA_CAT_ROLE_ID   = 1426194314337189949
+GHOUL_ROLE_ID      = 1425977436859797595
 
 ACCEPT_EMOJIS = {"✅", "☑️", "✔️"}
 
@@ -40,10 +41,10 @@ GATE_TEXT = (
 
 # ──────────────────────────────────────────────
 def _member_has_power(member: discord.Member) -> bool:
-    names = {r.name for r in member.roles}
+    ids = {r.id for r in member.roles}
     return (
-        MAMA_CAT_ROLE_NAME in names
-        or GHOUL_ROLE_NAME in names
+        MAMA_CAT_ROLE_ID in ids
+        or GHOUL_ROLE_ID in ids
         or member.guild_permissions.administrator
     )
 

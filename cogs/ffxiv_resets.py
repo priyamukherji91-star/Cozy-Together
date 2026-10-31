@@ -41,8 +41,7 @@ WEEKLY_RESET_WEEKDAY = 1  # Monday=0, Tuesday=1, ...
 
 
 # Optional: restrict admin commands to these roles (or admin permission)
-MAMA_CAT_ROLE_NAME = "Mama Cat"
-GHOUL_ROLE_NAME = "Ghoul"
+# Ghoul and Mama Cat, by ID: a role name is something anyone with Manage Roles can copy.
 TEST_ALLOWED_ROLE_IDS = {1425977436859797595, 1426194314337189949}
 
 
@@ -122,11 +121,10 @@ def pick_line(pool: list[str], recent: list[str], memory: int) -> tuple[str, lis
 
 
 def _member_has_power(member: discord.Member) -> bool:
-    names = {r.name for r in member.roles}
+    role_ids = {r.id for r in member.roles}
     return (
         member.guild_permissions.administrator
-        or (MAMA_CAT_ROLE_NAME in names)
-        or (GHOUL_ROLE_NAME in names)
+        or bool(role_ids & TEST_ALLOWED_ROLE_IDS)
         or member.guild_permissions.manage_guild
     )
 

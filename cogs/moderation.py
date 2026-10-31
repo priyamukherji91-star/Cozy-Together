@@ -8,12 +8,15 @@ Slash Commands:
   /untimeout user:member                     – remove timeout early
 
 Role policy:
-  - Only roles "Mama Cat" and "Ghoul" may use these commands.
+  - Only roles "Mama Cat" and "Ghoul" may use these commands. Matched by ID, not
+    name: anyone who can create a role could otherwise name one "Ghoul".
   - Roles "Fresh Meat" and "Cozy Gremlins" are blocked from using commands.
+  - /timeout only reaches members ranked below you, never the server owner.
+  - /purge needs Manage Messages in the target channel from you, not just the bot.
 
 Notes:
   - Timeout duration supports suffixes: s (seconds), m (minutes), h (hours), d (days).
-    No suffix → minutes (e.g., "10" == "10m").
+    No suffix → minutes (e.g., "10" == "10m"). Discord caps it at 28 days.
   - Timeout announcement is public and kept. Slash confirmation is ephemeral.
 """
 
@@ -30,10 +33,14 @@ from discord import app_commands
 # ──────────────────────────────────────────────────────────────
 # CONFIG
 # ──────────────────────────────────────────────────────────────
-MAMA_CAT_ROLE_NAME = "Mama Cat"
-GHOUL_ROLE_NAME    = "Ghoul"
-BLOCKED_ROLE_NAMES = {"Fresh Meat"}
+MAMA_CAT_ROLE_ID      = 1426194314337189949
+GHOUL_ROLE_ID         = 1425977436859797595
+POWER_ROLE_IDS        = {MAMA_CAT_ROLE_ID, GHOUL_ROLE_ID}
+FRESH_MEAT_ROLE_ID    = 1435680183700160662
 COZY_GREMLINS_ROLE_ID = 1425978340304621769
+BLOCKED_ROLE_IDS      = {FRESH_MEAT_ROLE_ID, COZY_GREMLINS_ROLE_ID}
+
+MAX_TIMEOUT = timedelta(days=28)  # Discord's own ceiling
 
 TIMEOUT_LINES: tuple[str, ...] = lines.register(
     "moderation.timeout",
@@ -55,18 +62,27 @@ TIMEOUT_LINES: tuple[str, ...] = lines.register(
 # ──────────────────────────────────────────────────────────────
 # HELPERS
 # ──────────────────────────────────────────────────────────────
-def _names(member: discord.Member) -> set[str]:
-    return {r.name for r in member.roles}
+def _role_ids(member: discord.Member) -> set[int]:
+    return {r.id for r in member.roles}
 
 def has_mittens_power(member: discord.Member) -> bool:
-    names = _names(member)
-    return any(n in names for n in (MAMA_CAT_ROLE_NAME, GHOUL_ROLE_NAME))
+    return bool(_role_ids(member) & POWER_ROLE_IDS)
 
 def is_blocked(member: discord.Member) -> bool:
-    return (
-        any(n in _names(member) for n in BLOCKED_ROLE_NAMES)
-        or any(r.id == COZY_GREMLINS_ROLE_ID for r in member.roles)
-    )
+    return bool(_role_ids(member) & BLOCKED_ROLE_IDS)
+
+def outranks(actor: discord.Member, target: discord.Member) -> bool:
+    """Whether `actor` may act on `target` — Discord's own rule for mods.
+
+    The bot only checks its own rank before a timeout, so without this a Ghoul
+    could reach anyone the bot sits above. The owner outranks everyone and is
+    reached by nobody.
+    """
+    if target.id == target.guild.owner_id:
+        return False
+    if actor.id == actor.guild.owner_id:
+        return True
+    return actor.top_role > target.top_role
 
 _DURATION_RE = re.compile(r"^(\d+)([smhd]?)$", re.I)
 
@@ -149,6 +165,13 @@ class MittensModeration(commands.Cog):
         if not (perms.manage_messages and perms.read_message_history):
             return await _deny(interaction, "I need **Manage Messages** and **Read Message History** here.")
 
+        # The channel option lets a purge land anywhere the bot can see, so the
+        # person asking has to be able to clear it themselves — otherwise a mod
+        # could wipe a staff-only channel they can't even open.
+        mine = channel.permissions_for(interaction.user)  # type: ignore[arg-type]
+        if not (mine.view_channel and mine.manage_messages and mine.read_message_history):
+            return await _deny(interaction, f"You can't clear {channel.mention} yourself, so Mittens won't either.")
+
         await interaction.response.defer(ephemeral=True, thinking=False)
         try:
             deleted = await channel.purge(limit=amount, bulk=True)
@@ -176,8 +199,15 @@ class MittensModeration(commands.Cog):
     async def timeout(self, interaction: discord.Interaction, user: discord.Member, duration: str, reason: str | None = None):
         try:
             td = parse_duration(duration)
-        except ValueError:
+        except (ValueError, OverflowError):
             return await _deny(interaction, "Invalid duration. Use formats like 60s, 10m, 2h, 1d; no suffix = minutes.")
+        if td <= timedelta(0):
+            return await _deny(interaction, "A timeout has to last at least a second.")
+        if td > MAX_TIMEOUT:
+            return await _deny(interaction, "Discord caps timeouts at 28 days.")
+
+        if not outranks(interaction.user, user):  # type: ignore[arg-type]
+            return await _deny(interaction, f"{user.display_name} isn't below you. Mittens won't swat upwards.")
 
         # Apply timeout (positional-only arg in discord.py 2.6.x)
         until_dt = discord.utils.utcnow() + td
@@ -202,6 +232,8 @@ class MittensModeration(commands.Cog):
     @app_commands.command(name="untimeout", description="Remove timeout early from a member.")
     @app_commands.describe(user="Member to untimeout")
     async def untimeout(self, interaction: discord.Interaction, user: discord.Member):
+        if not outranks(interaction.user, user):  # type: ignore[arg-type]
+            return await _deny(interaction, f"{user.display_name} isn't below you. Ask someone who outranks them.")
         try:
             await user.timeout(None, reason=f"Untimed out by {interaction.user}")  # positional-only
         except discord.Forbidden:

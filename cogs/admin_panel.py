@@ -1638,7 +1638,7 @@ def _sections() -> tuple[Section, ...]:
 
     Each `gate` mirrors what its command already checks rather than being chosen
     afresh, so the panel cannot quietly widen access — and where a command has a
-    gate of its own beyond that (a channel, a role by name) it still enforces it,
+    gate of its own beyond that (a channel, a role) it still enforces it,
     and says no in its own words.
     """
     return (
