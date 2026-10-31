@@ -62,8 +62,8 @@ intents.members = True  # required for onboarding & role ops
 intents.message_content = MESSAGE_CONTENT_INTENT  # needed for X/Twitter fixer
 
 # Nothing the bot posts pings @everyone, @here or a role unless that one send
-# says otherwise. Some posts are written by OpenAI from chat (the paper, the
-# status ideas), and an echoed "@everyone" there would otherwise really ping.
+# says otherwise. The status ideas are written by OpenAI from chat, and an
+# echoed "@everyone" there would otherwise really ping.
 bot = commands.Bot(
     command_prefix="!",
     intents=intents,

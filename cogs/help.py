@@ -15,8 +15,8 @@ Two rules shape what's in here:
    bot is mostly off-limits and invites refusals. `/shame` and `/event` are
    role-gated rather than permission-gated, so they're decided per-caller
    against the same role IDs their own cogs check.
-2. **The commands aren't the whole bot.** The newspaper, the birthday posts,
-   the link fixing and the reaction roles have no command at all, so no command
+2. **The commands aren't the whole bot.** The birthday posts, the link
+   fixing and the reaction roles have no command at all, so no command
    list would ever reveal them. They get their own section.
 
 The gates elsewhere are inline `if` checks inside command bodies rather than
@@ -37,7 +37,6 @@ from cogs.admin_panel import PANEL_CHANNEL_ID, may_open
 from cogs.events import ALLOWED_ROLE_IDS as EVENT_ROLE_IDS
 from cogs.member_cards import MEMBER_CARD_CHANNEL_ID
 from cogs.mittens_wallofshame import FRESH_MEAT_ROLE_ID
-from cogs.morning_news import LIVE_POST_CHANNEL_ID
 from cogs.onboarding import GET_ROLES_CHANNEL_ID
 from cogs.pet_care import PET_CARE_CHANNEL_ID, PET_PHOTO_CHANNEL_ID
 
@@ -146,7 +145,7 @@ class Help(commands.Cog):
                 name="😾 Staff",
                 value=(
                     f"The panel in <#{PANEL_CHANNEL_ID}> holds every staff command "
-                    "there is — moderation, the paper, the pets, his face. "
+                    "there is — moderation, the pets, his face. "
                     "`/adminpanel` puts it back if it goes missing."
                 ),
                 inline=False,
@@ -155,8 +154,6 @@ class Help(commands.Cog):
         embed.add_field(
             name="✨ …and things she does unasked",
             value=(
-                f"• A newspaper every morning in <#{LIVE_POST_CHANNEL_ID}>, written from "
-                "what you all said the day before.\n"
                 "• Birthday announcements, on the day.\n"
                 "• FFXIV reset reminders, daily and weekly.\n"
                 "• X, Twitter and Instagram links reposted so the embeds actually work.\n"

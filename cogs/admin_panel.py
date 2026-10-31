@@ -48,7 +48,7 @@ value you can no longer see.
 line and the door. The home screen is buttons and nothing else. A drawer's
 embed lists that drawer's buttons, one line each (`Action.blurb`), because by
 then you have narrowed thirty commands to five and the labels alone won't
-separate "Generate a paper" from "Post today's paper".
+separate "Birthday List" from "Today's".
 
 Three things a button cannot do, and what happens instead:
 
@@ -107,11 +107,10 @@ from common import storage
 log = logging.getLogger("cozy.admin_panel")
 
 # Where the panel lives: the staff channel that already collects the output of
-# half its own buttons — the morning-news test post and the status ideas both
-# land here.
+# some of its own buttons — the status ideas land here.
 PANEL_CHANNEL_ID = 1426295618934149212
 
-# Who the panel is for. The same pair `events.py`, `morning_news.py` and
+# Who the panel is for. The same pair `events.py` and
 # `ffxiv_resets.py` check for their own staff gates, re-stated rather than
 # imported so that one cog failing to load can't take the panel's door with it.
 STAFF_ROLE_IDS: frozenset[int] = frozenset({1426194314337189949, 1425977436859797595})
@@ -163,7 +162,7 @@ LINES_PREVIEW = 180
 # ── the gates, as data ────────────────────────────────────────────────────────
 #
 # Not a ladder. Mittens' cogs don't share one — `moderation.py` wants two role
-# *names*, `pet_care.py` wants Manage Server, the news wants two role *ids* — so
+# ids, `pet_care.py` wants Manage Server, the events want three — so
 # these are named gates that mirror what each command already checks, and an
 # `Action` names the one its own command uses. Nothing here invents a new
 # definition of "allowed".
@@ -179,7 +178,7 @@ def _is_admin(member: discord.Member) -> bool:
 
 
 def _is_staff(member: discord.Member) -> bool:
-    """The two staff roles the news and event commands check for, plus admins."""
+    """The two staff roles the event and reset commands check for, plus admins."""
     return bool(STAFF_ROLE_IDS & {r.id for r in member.roles}) or _is_admin(member)
 
 
@@ -1665,22 +1664,6 @@ def _sections() -> tuple[Section, ...]:
             Action("Repost pet panel", "🐾", "admin", "petpanel",
                    blurb="Put the pet panel back at the bottom of the pet channel — after a purge, mostly."),
         )),
-        Section("Morning News", "📰",
-            (
-                Action("Generate a paper (testing purpose)", "🧪", "staff", "test_morning_news",
-                       blurb="Build a paper from the test pool and drop it in this channel."),
-                Action("Post today's Paper", "📣", "staff", "repost_morning_news",
-                       blurb="Build today's paper and post it in the live news channel for everyone.",
-                       style=discord.ButtonStyle.danger,
-                       confirm="Posts to the live morning-news channel where everyone reads it, "
-                               "and marks today as done so the 8am post doesn't repeat it.\n\n"
-                               "**Every paper costs real money to write.** The 8am one happens "
-                               "on its own — press this only when that one didn't."),
-            ),
-            blurb="⚠️ Every paper is written by an AI and **costs a few cents each time**. "
-                  "The live one posts itself at 8am — these are for when something went "
-                  "wrong, not for fun.",
-        ),
         Section("Birthdays", "🎂", (
             Action("Birthday List", "📋", "admin", "birthday check",
                    blurb="Every birthday saved, in date order. Posted here for everyone in the channel."),
@@ -2068,8 +2051,8 @@ class AdminPanel(commands.Cog):
     async def _on_message(self, message: discord.Message) -> None:
         """Move the panel down for anything that lands above it — except a panel.
 
-        Half of what arrives in this channel is the bot's own: the test paper,
-        the status ideas. Those have to push the panel down like anything else,
+        Some of what arrives in this channel is the bot's own: the status
+        ideas. Those have to push the panel down like anything else,
         so this ignores our *panels* rather than our messages — see
         `_is_our_panel` for why ignoring only the panel is both necessary and
         sufficient.
