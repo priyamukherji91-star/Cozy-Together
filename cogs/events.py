@@ -353,10 +353,8 @@ class PingRoleView(discord.ui.View):
         self.add_item(self.pick)
 
     async def _ping(self, interaction: discord.Interaction) -> None:
-        from cogs.onboarding import ACTIVITY_PING_CHANNEL_ID  # noqa: PLC0415
-
         role = interaction.guild.get_role(int(self.pick.values[0]))
-        channel = interaction.guild.get_channel(ACTIVITY_PING_CHANNEL_ID)
+        channel = interaction.guild.get_channel(settings.channel_id("activity_pings"))
         if role is None or channel is None:
             return await _say(interaction, "I can't find that role or the activity ping channel.")
         if not role.mentionable and not channel.permissions_for(interaction.guild.me).mention_everyone:

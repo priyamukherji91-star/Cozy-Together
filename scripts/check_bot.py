@@ -83,7 +83,7 @@ class Inter:
         self.user, self.guild, self.said, self.answered = user, guild or user.guild, [], False
         self.channel = NS(id=channel_id)
         self.channel_id = channel_id
-        self.command = None
+        self.command, self.client = None, entry.bot
         self.response = NS(
             send_message=self._answer, defer=self._answer, edit_message=self._answer,
             send_modal=self._answer, is_done=lambda: self.answered,
@@ -561,7 +561,6 @@ async def wall_checks():
 
 async def event_create_checks():
     from cogs import events as E
-    from cogs import onboarding as O
     cog = entry.bot.get_cog("EventsCog")
     forum = mock.MagicMock(spec=discord.ForumChannel)
     forum.available_tags = []
@@ -576,7 +575,7 @@ async def event_create_checks():
     guild.id = ids.GUILD_ID
     guild.create_scheduled_event = mock.AsyncMock(return_value=made)
     guild.get_channel.side_effect = {settings.channel_id("event_forum"): forum, E.GENERAL_CHANNEL_ID: general,
-                                     O.ACTIVITY_PING_CHANNEL_ID: pings}.get
+                                     settings.channel_id("activity_pings"): pings}.get
     modal = NS(image=None, **{k: NS(value=v) for k, v in dict(
         name="Raid", date="2030-06-01", time="7:30pm", description="Snacks", duration="").items()})
     i = Inter(member(1, ids.EVENT_MANAGER_ROLE_ID), guild)
@@ -741,6 +740,15 @@ async def settings_checks():
         await O.ActivityButton(ids.GHOUL_ROLE_ID).callback(i)
         check("a button only gives what's on the menu", toggle.await_count == 1 and "any more" in i.text)
     settings.set_role_menu("activities", before)
+    menus = {}
+    get_roles, old = mock.MagicMock(spec=discord.TextChannel), g.get_channel.side_effect
+    get_roles.get_partial_message.side_effect = lambda n: menus.setdefault(n, mock.MagicMock(edit=mock.AsyncMock()))
+    g.get_channel.side_effect = lambda c: get_roles if c == O.GET_ROLES_CHANNEL_ID else old(c)
+    cog = entry.bot.get_cog("WelcomeSetup")
+    with mock.patch.object(cog, "config", NS(server_message_id=11, activity_message_id=12)):
+        done = await cog.refresh_role_menus(g)
+    check("the posted menus are updated in place", done and menus[11].edit.await_count == 1
+          and str(settings.channel_id("activity_pings")) in menus[12].edit.call_args.kwargs["embed"].description)
     check("old menu buttons still have handlers",
           any(isinstance(v, O.ActivityPingView) for v in entry.bot.persistent_views))
 

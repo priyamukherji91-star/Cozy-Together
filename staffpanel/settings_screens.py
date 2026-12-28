@@ -124,6 +124,9 @@ class ChannelScreen(AdminScreen):
             return await _fail(interaction, NOT_SAVED)
         log.info("[settings] %s set to %s by %s", self.setting.key, value, interaction.user.id)
         await self.go(interaction, ChannelsScreen(self.session, self.origin))
+        cog = interaction.client.get_cog("WelcomeSetup")
+        if self.setting.key == "activity_pings" and cog is not None:
+            await cog.refresh_role_menus(interaction.guild)     # the menu names the channel
 
     def embed(self) -> discord.Embed:
         cid = settings.channel_id(self.setting.key)

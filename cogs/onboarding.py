@@ -18,7 +18,6 @@ LOG = logging.getLogger("cozy.onboarding")
 # ── IDs ───────────────────────────────────────────────────────────
 GUILD_ID = ids.GUILD_ID
 GET_ROLES_CHANNEL_ID = 1426292897321455779
-ACTIVITY_PING_CHANNEL_ID = 1444407439016595487
 
 # ── Core roles ────────────────────────────────────────────────────
 FRESH_MEAT_ID = ids.FRESH_MEAT_ROLE_ID
@@ -320,7 +319,7 @@ def activity_embed() -> discord.Embed:
         title="Activity Pings",
         description=(
             "Click to add a ping role. Click again to remove it.\n"
-            f"Only pingable in <#{ACTIVITY_PING_CHANNEL_ID}>.\n\n"
+            f"Please ping them in <#{settings.channel_id('activity_pings')}>.\n\n"
             + "\n".join(f"• {name}" for name, _ in activity_roles())
         ),
         colour=discord.Colour.purple(),
@@ -363,6 +362,16 @@ class WelcomeSetup(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.config = RoleMessageConfig.load()
+        self._refreshed = False
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Bring the posted menus up to date once, in case they changed in a deploy."""
+        guild = self.bot.get_guild(GUILD_ID)
+        if guild is None or self._refreshed:
+            return
+        self._refreshed = True
+        LOG.info("[roles] posted menus up to date: %s", await self.refresh_role_menus(guild))
 
     async def post_role_menus(self, guild: discord.Guild):
         """Post the four role menus in get-roles, replacing the last set.

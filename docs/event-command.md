@@ -150,4 +150,4 @@ All hardcoded in `cogs/events.py`:
 ## Pinging an activity role
 
 After an event is made, whoever made it is offered a menu to ping one activity role.
-It goes to the activity ping channel, never #general, and it's optional.
+It goes to #looking-for-party unless an admin picks another channel in the panel, never #general, and it's optional.

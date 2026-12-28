@@ -50,6 +50,8 @@ CHANNELS: tuple[ChannelSetting, ...] = (
                    ids.GENERAL_CHANNEL_ID),
     ChannelSetting("event_forum", "Event discussions", "A forum: one thread per event",
                    1441764350930063400, forum=True),
+    ChannelSetting("activity_pings", "Activity pings", "Where event hosts ping an activity role",
+                   1426112638806523985),
     ChannelSetting("wall", "Wall of Shame", "Where shamed messages go", 1426306248042614906),
 )
 
