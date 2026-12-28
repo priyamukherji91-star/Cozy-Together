@@ -31,19 +31,21 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-# Imported rather than re-declared: these IDs decide who sees what, and a copy
-# here would silently disagree the day one of them moves.
-from cogs.admin_panel import PANEL_CHANNEL_ID, may_open
-from cogs.events import ALLOWED_ROLE_IDS as EVENT_ROLE_IDS
-from cogs.member_cards import MEMBER_CARD_CHANNEL_ID
-from cogs.mittens_wallofshame import FRESH_MEAT_ROLE_ID
-from cogs.onboarding import GET_ROLES_CHANNEL_ID
-from cogs.pet_care import PET_CARE_CHANNEL_ID, PET_PHOTO_CHANNEL_ID
+# From common/ids rather than from the cogs, so one broken cog doesn't take
+# /help down with it. The three channels below belong to one cog each; keep them
+# in step (scripts/check_bot.py compares them).
+from common.ids import BOT_COMMANDS_CHANNEL_ID, FRESH_MEAT_ROLE_ID, PANEL_CHANNEL_ID
+from common.ids import EVENT_MANAGER_ROLE_ID, GHOUL_ROLE_ID, MAMA_CAT_ROLE_ID
+
+EVENT_ROLE_IDS = {GHOUL_ROLE_ID, MAMA_CAT_ROLE_ID, EVENT_MANAGER_ROLE_ID}
+GET_ROLES_CHANNEL_ID = 1426292897321455779
+PET_CARE_CHANNEL_ID = 1537820996390883440
+PET_PHOTO_CHANNEL_ID = 1427657614061207724
 
 LOG = logging.getLogger(__name__)
 
 # The bot-commands channel — the one !register and !whoami already live in.
-HELP_CHANNEL_ID = MEMBER_CARD_CHANNEL_ID
+HELP_CHANNEL_ID = BOT_COMMANDS_CHANNEL_ID
 
 
 def _roles_of(user: discord.abc.User) -> set[int]:
@@ -65,6 +67,11 @@ def _can_event(user: discord.abc.User) -> bool:
 
 def _is_staff(user: discord.abc.User) -> bool:
     """Whoever the staff panel would open for — asked rather than restated."""
+    try:
+        from cogs.admin_panel import may_open  # noqa: PLC0415
+    except Exception:       # a broken panel shouldn't take /help with it
+        LOG.warning("the staff panel isn't importable", exc_info=True)
+        return False
     return isinstance(user, discord.Member) and may_open(user)
 
 
@@ -101,7 +108,8 @@ class Help(commands.Cog):
 
         embed.add_field(
             name="🎂 Birthdays",
-            value="`/birthday set` — tell her the day, and she'll say so on the morning.",
+            value="`/birthday set` — tell her the day, and she'll say so on the morning.\n"
+                  "`/birthday forget` — take it back out",
             inline=False,
         )
 
@@ -132,7 +140,10 @@ class Help(commands.Cog):
                 name="🗓️ Events",
                 value=(
                     "`/event` — create a scheduled event, a forum thread for it, "
-                    "and the announcement, in one go."
+                    "and the announcement, in one go.\n"
+                    "`/event_edit` — change the name, time or description\n"
+                    "`/event_cancel` — call it off\n"
+                    "`/event_repeat` — copy it to the next few weeks"
                 ),
                 inline=False,
             )
@@ -157,7 +168,9 @@ class Help(commands.Cog):
                 "• Birthday announcements, on the day.\n"
                 "• FFXIV reset reminders, daily and weekly.\n"
                 "• X, Twitter and Instagram links reposted so the embeds actually work.\n"
-                f"• Reaction roles in <#{GET_ROLES_CHANNEL_ID}> — pronouns, DMs, and pings."
+                f"• Reaction roles in <#{GET_ROLES_CHANNEL_ID}> — pronouns, DMs, and pings.\n"
+                "• Status ideas, now and then: staff can have recent public chat sent to "
+                "OpenAI to suggest what she says. `/status_optout` leaves yours out."
             ),
             inline=False,
         )

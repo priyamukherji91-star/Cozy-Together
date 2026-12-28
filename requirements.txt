@@ -1,9 +1,9 @@
-discord.py>=2.7   # Label + FileUpload components: the panel's Add a pet form
-aiohttp
-beautifulsoup4
-openai>=1.42
-yt-dlp
-pillow
-python-dotenv
-tzdata
-hijridate
+# Exact versions, so a deploy only changes what somebody meant to change.
+discord.py==2.7.1   # Label + FileUpload components: the panel's Add a pet form
+aiohttp==3.14.5
+beautifulsoup4==4.15.0
+openai==3.41.0
+pillow==13.0.0
+python-dotenv==1.2.4
+tzdata==2026.6
+hijridate==2.6.0

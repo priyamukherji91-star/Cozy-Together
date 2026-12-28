@@ -6,11 +6,15 @@ Slash Commands:
   /purge amount:int [channel]                – delete recent messages (Mama Cat & Ghoul only)
   /timeout user:member duration:str reason   – timeout a member with Mittens flair
   /untimeout user:member                     – remove timeout early
+  /warn user:member reason                   – write a warning down and DM it to them
+  /history user:member                       – their warnings and timeouts, privately
+  /warning_remove user:member number         – take a warning back
 
 Role policy:
   - Only roles "Mama Cat" and "Ghoul" may use these commands. Matched by ID, not
     name: anyone who can create a role could otherwise name one "Ghoul".
-  - Roles "Fresh Meat" and "Cozy Gremlins" are blocked from using commands.
+  - Holding "Cozy Gremlins" as well makes no difference: every member has it,
+    staff included. On its own it unlocks nothing.
   - /timeout only reaches members ranked below you, never the server owner.
   - /purge needs Manage Messages in the target channel from you, not just the bot.
 
@@ -20,25 +24,27 @@ Notes:
   - Timeout announcement is public and kept. Slash confirmation is ephemeral.
 """
 
+import logging
 import re
-import random
 from datetime import timedelta
 
 import discord
 from discord.ext import commands
 
-from common import lines
+from common import ids, lines, mod_history
 from discord import app_commands
 
 # ──────────────────────────────────────────────────────────────
 # CONFIG
 # ──────────────────────────────────────────────────────────────
-MAMA_CAT_ROLE_ID      = 1426194314337189949
-GHOUL_ROLE_ID         = 1425977436859797595
+MAMA_CAT_ROLE_ID      = ids.MAMA_CAT_ROLE_ID
+GHOUL_ROLE_ID         = ids.GHOUL_ROLE_ID
 POWER_ROLE_IDS        = {MAMA_CAT_ROLE_ID, GHOUL_ROLE_ID}
-FRESH_MEAT_ROLE_ID    = 1435680183700160662
-COZY_GREMLINS_ROLE_ID = 1425978340304621769
+FRESH_MEAT_ROLE_ID    = ids.FRESH_MEAT_ROLE_ID
+COZY_GREMLINS_ROLE_ID = ids.COZY_GREMLINS_ROLE_ID
 BLOCKED_ROLE_IDS      = {FRESH_MEAT_ROLE_ID, COZY_GREMLINS_ROLE_ID}
+
+LOG = logging.getLogger("cozy.moderation")
 
 MAX_TIMEOUT = timedelta(days=28)  # Discord's own ceiling
 
@@ -69,7 +75,8 @@ def has_mittens_power(member: discord.Member) -> bool:
     return bool(_role_ids(member) & POWER_ROLE_IDS)
 
 def is_blocked(member: discord.Member) -> bool:
-    return bool(_role_ids(member) & BLOCKED_ROLE_IDS)
+    """A plain member. Staff hold the member role too, so theirs doesn't count."""
+    return bool(_role_ids(member) & BLOCKED_ROLE_IDS) and not has_mittens_power(member)
 
 def outranks(actor: discord.Member, target: discord.Member) -> bool:
     """Whether `actor` may act on `target` — Discord's own rule for mods.
@@ -112,6 +119,11 @@ def format_duration(td: timedelta) -> str:
         return f"{total // 3600}h"
     return f"{total // 86400}d"
 
+def audit_reason(actor: discord.Member, reason: str | None = None) -> str:
+    """What Discord's own audit log shows. It names the bot, so this names the mod."""
+    who = f"by {actor} ({actor.id})"
+    return f"{who}: {reason}"[:512] if reason else who
+
 async def _deny(inter: discord.Interaction, text: str):
     try:
         await inter.response.send_message(text, ephemeral=True)
@@ -140,6 +152,17 @@ class MittensModeration(commands.Cog):
             return False
 
         return True
+
+    async def _log(self, interaction: discord.Interaction, title: str, fields: list) -> None:
+        """Put it in the mod log with the person who asked for it."""
+        cog = self.bot.get_cog("ModLogs")
+        if cog is None:
+            return
+        mod = interaction.user
+        await cog._send_log(  # type: ignore[attr-defined]
+            interaction.guild, title, color=discord.Color.dark_orange(),
+            fields=[*fields, ("By", f"{mod.mention} (`{mod.id}`)", True)],
+        )
 
     # ────────────── /purge ───────────────
     @app_commands.command(name="purge", description="Delete recent messages in a channel (max 200).")
@@ -174,11 +197,15 @@ class MittensModeration(commands.Cog):
 
         await interaction.response.defer(ephemeral=True, thinking=False)
         try:
-            deleted = await channel.purge(limit=amount, bulk=True)
+            deleted = await channel.purge(limit=amount, bulk=True, reason=audit_reason(interaction.user))
         except discord.Forbidden:
             return await interaction.followup.send("I lack permission to delete messages here.", ephemeral=True)
         except Exception:
             return await interaction.followup.send("Purge failed due to an error.", ephemeral=True)
+
+        await self._log(interaction, "🧽 Purge", [
+            ("Channel", channel.mention, True), ("Messages", str(len(deleted)), True),
+        ])
 
         # Public lightweight confirmation that self-destructs
         try:
@@ -212,14 +239,14 @@ class MittensModeration(commands.Cog):
         # Apply timeout (positional-only arg in discord.py 2.6.x)
         until_dt = discord.utils.utcnow() + td
         try:
-            await user.timeout(until_dt, reason=reason or f"Timed out by {interaction.user}")
+            await user.timeout(until_dt, reason=audit_reason(interaction.user, reason))
         except discord.Forbidden:
             return await _deny(interaction, "I lack the whiskers to timeout that one.")
         except Exception:
             return await _deny(interaction, "Could not timeout that member (role hierarchy or permissions).")
 
         # Public roast (kept)
-        line = lines.pick("moderation.timeout").format(user=user.mention, duration=format_duration(td))
+        line = lines.render("moderation.timeout", user=user.mention, duration=format_duration(td))
         try:
             await interaction.channel.send(line)  # type: ignore
         except Exception:
@@ -227,6 +254,14 @@ class MittensModeration(commands.Cog):
 
         # Ephemeral OK
         await _deny(interaction, f"Timed out {user.display_name} for {format_duration(td)}.")
+        mod_history.record(
+            user.guild.id, user.id, "timeout", interaction.user.id, reason or "", format_duration(td)
+        )
+        await self._log(interaction, "⏳ Timeout", [
+            ("Member", f"{user.mention} (`{user.id}`)", True),
+            ("Length", format_duration(td), True),
+            ("Reason", reason or "none given", False),
+        ])
 
     # ────────────── /untimeout ───────────────
     @app_commands.command(name="untimeout", description="Remove timeout early from a member.")
@@ -235,7 +270,7 @@ class MittensModeration(commands.Cog):
         if not outranks(interaction.user, user):  # type: ignore[arg-type]
             return await _deny(interaction, f"{user.display_name} isn't below you. Ask someone who outranks them.")
         try:
-            await user.timeout(None, reason=f"Untimed out by {interaction.user}")  # positional-only
+            await user.timeout(None, reason=audit_reason(interaction.user))  # positional-only
         except discord.Forbidden:
             return await _deny(interaction, "I lack the whiskers to untimeout that one.")
         except Exception:
@@ -249,6 +284,91 @@ class MittensModeration(commands.Cog):
             pass
 
         await _deny(interaction, f"Removed timeout from {user.display_name}.")
+        mod_history.record(user.guild.id, user.id, "timeout lifted", interaction.user.id)
+        await self._log(interaction, "🕊️ Timeout lifted", [
+            ("Member", f"{user.mention} (`{user.id}`)", True),
+        ])
+
+    # ────────────── warnings and history ───────────────
+    @app_commands.command(name="warn", description="Write down a warning for a member and DM it to them.")
+    @app_commands.describe(user="Who it's for", reason="What for. They will see this.")
+    async def warn(
+        self, interaction: discord.Interaction, user: discord.Member,
+        reason: app_commands.Range[str, 1, 400],
+    ):
+        if user.bot:
+            return await _deny(interaction, "Bots don't read warnings.")
+        if not outranks(interaction.user, user):  # type: ignore[arg-type]
+            return await _deny(interaction, f"{user.display_name} isn't below you. Mittens won't swat upwards.")
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        number = mod_history.record(user.guild.id, user.id, "warning", interaction.user.id, reason)
+        if number is None:
+            return await interaction.followup.send(
+                "I couldn't save that, so no warning was given. Try again in a moment.", ephemeral=True
+            )
+        total = sum(
+            1 for row in mod_history.entries(user.guild.id, user.id) if row["kind"] == "warning"
+        )
+        try:
+            await user.send(f"⚠️ You've been warned in **{user.guild.name}**: {reason}")
+            told = "They've been told by DM."
+        except discord.HTTPException:
+            told = "Their DMs are closed, so **they don't know yet**."
+        await interaction.followup.send(
+            f"Warning #{number} saved for {user.display_name}. That makes {total}. {told}",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+        )
+        await self._log(interaction, "⚠️ Warning", [
+            ("Member", f"{user.mention} (`{user.id}`)", True),
+            ("Number", f"#{number}", True),
+            ("Reason", reason, False),
+        ])
+
+    @app_commands.command(name="history", description="See a member's warnings and timeouts. Only you see it.")
+    @app_commands.describe(user="Whose history to look at")
+    async def history(self, interaction: discord.Interaction, user: discord.User):
+        rows = mod_history.entries(interaction.guild.id, user.id)  # type: ignore[union-attr]
+        if not rows:
+            return await _deny(interaction, f"Nothing on record for {user.display_name}.")
+        out = []
+        for row in reversed(rows[-15:]):
+            text = f"**#{row['id']} · {row['kind']}**"
+            if row.get("detail"):
+                text += f" ({row['detail']})"
+            text += f" · <t:{row['at']}:d> by <@{row['by']}>"
+            if row.get("reason"):
+                reason = row["reason"]
+                text += f"\n{reason if len(reason) <= 180 else reason[:179] + '…'}"
+            out.append(text)
+        warnings = sum(1 for row in rows if row["kind"] == "warning")
+        embed = discord.Embed(
+            title=f"📜 {user.display_name}", description="\n\n".join(out)[:4096],
+            color=discord.Color.dark_orange(),
+        )
+        embed.set_footer(
+            text=f"{warnings} warning{'' if warnings == 1 else 's'} · {len(rows)} on record"
+            + (" · newest 15 shown" if len(rows) > 15 else "")
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="warning_remove", description="Take back a warning.")
+    @app_commands.describe(user="Whose warning", number="The # shown in /history")
+    async def warning_remove(self, interaction: discord.Interaction, user: discord.Member, number: int):
+        if not outranks(interaction.user, user):  # type: ignore[arg-type]
+            return await _deny(interaction, f"{user.display_name} isn't below you.")
+        try:
+            row = mod_history.remove_warning(user.guild.id, user.id, number)
+        except OSError:
+            return await _deny(interaction, "I couldn't save that, so nothing changed.")
+        if row is None:
+            return await _deny(interaction, f"{user.display_name} has no warning #{number}.")
+        await _deny(interaction, f"Warning #{number} removed from {user.display_name}.")
+        await self._log(interaction, "↩️ Warning removed", [
+            ("Member", f"{user.mention} (`{user.id}`)", True),
+            ("Number", f"#{number}", True),
+            ("It said", row.get("reason") or "nothing", False),
+        ])
 
 # ──────────────────────────────────────────────────────────────
 async def setup(bot: commands.Bot):

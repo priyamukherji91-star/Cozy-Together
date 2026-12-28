@@ -59,8 +59,15 @@ OG_MEDIA_RE = re.compile(
     rb"""<meta[^>]+(?:property|name)=["'](?:og:video(?::(?:url|secure_url))?|og:image|twitter:image|twitter:player)["']""",
     re.IGNORECASE,
 )
+# Only the page's *whole* title or description counts: it normally holds the
+# post's own text, and plenty of real posts say "private" or "error" somewhere.
 OG_MISSING_RE = re.compile(
-    rb"""(?:og:description|og:title)["'][^>]*content=["'][^"']*(?:not found|unavailable|no longer|private|error)""",
+    rb"""(?:og:description|og:title)["'][^>]*content=["']\s*"""
+    rb"""(?:sorry,?\s+)?(?:(?:this|that|the)\s+)?"""
+    rb"""(?:(?:post|tweet|page|content|media|account|user|video|reel)\s+)?"""
+    rb"""(?:(?:is|was|does|could|has)\s*(?:n[o']t|n&#39;t|n&#x27;t)?\s*(?:been\s+|be\s+)?)?"""
+    rb"""(?:not found|unavailable|no longer (?:available|exists?)|private|deleted|exist|error|404(?: not found)?)"""
+    rb"""[\s.!:()]*["']""",
     re.IGNORECASE,
 )
 # Consecutive failures before a mirror is benched, and for how long.
@@ -111,6 +118,16 @@ def _candidate_urls(url: str) -> List[str]:
     return [f"https://{m}{slash}{path}" for m in mirrors]
 
 
+def _has_skip_domain(text: str) -> bool:
+    """Already carries a mirror link, so somebody has fixed it by hand."""
+    lowered = text.lower()
+    return any(d in lowered for d in SKIP_DOMAINS)
+
+
+class MirrorDown(Exception):
+    """The mirror itself is failing, as opposed to this one post not embedding."""
+
+
 def _host_of(url: str) -> str:
     try:
         return url.split("://", 1)[1].partition("/")[0].lower()
@@ -143,6 +160,8 @@ async def _probe_embeddable(session: aiohttp.ClientSession, url: str) -> bool:
                 current = nxt
                 continue
 
+            if resp.status >= 500 or resp.status == 429:
+                raise MirrorDown(f"HTTP {resp.status}")
             if resp.status != 200:
                 return False
             ctype = (resp.headers.get("Content-Type") or "").lower()
@@ -150,7 +169,12 @@ async def _probe_embeddable(session: aiohttp.ClientSession, url: str) -> bool:
                 return True
             if "html" not in ctype:
                 return False
-            body = await resp.content.read(PROBE_HTML_READ_BYTES)
+            # One read() returns whatever has arrived, which can stop short of the tags.
+            body = b""
+            async for chunk in resp.content.iter_chunked(8192):
+                body += chunk
+                if len(body) >= PROBE_HTML_READ_BYTES:
+                    break
             if OG_MISSING_RE.search(body):
                 return False
             return bool(OG_MEDIA_RE.search(body))
@@ -234,10 +258,10 @@ class XFixCog(commands.Cog):
             ok = await _probe_embeddable(self._session(), url)
         except Exception as e:
             log.info("Probe of %s failed: %s", url, e)
-            ok = False
-        if ok:
+        else:
+            # It answered, so it is up, even if this post has nothing to embed.
             self._host_health.pop(host, None)
-            return True
+            return ok
         fails += 1
         blocked = now + HOST_BLOCK_SECONDS if fails >= HOST_FAIL_THRESHOLD else 0.0
         self._host_health[host] = (fails, blocked)
@@ -326,36 +350,36 @@ class XFixCog(commands.Cog):
     @commands.Cog.listener("on_message")
     async def fix_x_links(self, message: discord.Message):
         cid = getattr(message.channel, "id", None)
-        # (2) Fires for EVERY message before any guard — confirms on_message reaches the cog.
-        log.info("on_message: id=%s channel=%s author=%s bot=%s content_len=%d",
+        # Every message in the server passes here, so the early exits log at debug.
+        log.debug("on_message: id=%s channel=%s author=%s bot=%s content_len=%d",
                  message.id, cid, getattr(message.author, "id", "?"),
                  getattr(message.author, "bot", "?"), len(message.content or ""))
 
         if not message.guild:
-            log.info("RETURN id=%s: no guild (DM or system message)", message.id)
+            log.debug("RETURN id=%s: no guild (DM or system message)", message.id)
             return
         if message.author.bot:
-            log.info("RETURN id=%s channel=%s: author is a bot", message.id, cid)
+            log.debug("RETURN id=%s channel=%s: author is a bot", message.id, cid)
             return
         if not message.content:
-            log.info("RETURN id=%s channel=%s: empty content (message_content intent missing/disabled?)", message.id, cid)
+            log.debug("RETURN id=%s channel=%s: empty content (message_content intent missing/disabled?)", message.id, cid)
             return
 
         # (3) Channel allowlist — only operate in the configured channels.
         if cid not in ALLOWED_CHANNEL_IDS:
-            log.info("RETURN id=%s: channel %s not in allowlist %s", message.id, cid, sorted(ALLOWED_CHANNEL_IDS))
+            log.debug("RETURN id=%s: channel %s not in allowlist %s", message.id, cid, sorted(ALLOWED_CHANNEL_IDS))
             return
 
         if self._mark_and_check_recent_id(message.id):
-            log.info("RETURN id=%s channel=%s: already-seen message id (recent_ids dedup)", message.id, cid)
+            log.debug("RETURN id=%s channel=%s: already-seen message id (recent_ids dedup)", message.id, cid)
             return
 
         lcontent = message.content.lower()
         if not any(d in lcontent for d in FIXABLE_DOMAINS):
-            log.info("RETURN id=%s channel=%s: no fixable domain in content", message.id, cid)
+            log.debug("RETURN id=%s channel=%s: no fixable domain in content", message.id, cid)
             return
         if _has_skip_domain(message.content):
-            log.info("RETURN id=%s channel=%s: content already contains a fixed/skip domain", message.id, cid)
+            log.debug("RETURN id=%s channel=%s: content already contains a fixed/skip domain", message.id, cid)
             return
 
         fixed, num, notes = await self._rewrite_urls(message.content)

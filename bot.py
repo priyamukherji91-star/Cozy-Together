@@ -17,10 +17,10 @@ import importlib.util
 import logging
 import os
 from pathlib import Path
-from types import ModuleType
-from typing import Iterable, Optional
+from typing import Optional
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 try:
@@ -142,6 +142,50 @@ async def load_all_cogs() -> None:
             continue
         await _load_module_from_path(py)
 
+    wanted = {f"cogs.{p.stem}" for p in cogs_dir.glob("*.py") if not p.name.startswith("_")}
+    missing = sorted(wanted - set(bot.extensions))
+    if missing:
+        log.error("%d cog(s) did not load, so their commands are off: %s", len(missing), ", ".join(missing))
+    else:
+        log.info("All %d cogs loaded.", len(wanted))
+
+# ──────────────────────────────────────────────────────────────
+# Errors nobody else answered
+# ──────────────────────────────────────────────────────────────
+@bot.tree.error
+async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    """Without this a refused or broken command just says "did not respond"."""
+    command = interaction.command
+    if isinstance(error, app_commands.CommandOnCooldown):
+        text = f"⏳ Slow down. Try again in {error.retry_after:.0f}s."
+    elif isinstance(error, app_commands.CheckFailure):
+        text = "You don't have paws for that. 🐾"
+    else:
+        log.error("/%s failed", getattr(command, "qualified_name", "?"), exc_info=error)
+        text = "Something went wrong with that. It's been logged."
+    if interaction.response.is_done():
+        return      # the command, or its cog, has already said something
+    try:
+        await interaction.response.send_message(text, ephemeral=True)
+    except discord.HTTPException:
+        log.debug("could not deliver an error message", exc_info=True)
+
+@bot.event
+async def on_command_error(ctx: commands.Context, error: commands.CommandError):
+    if isinstance(error, (commands.CommandNotFound, commands.CheckFailure)):
+        return      # "!" starts plenty of ordinary messages
+    if isinstance(error, commands.CommandOnCooldown):
+        text = f"⏳ Slow down. Try again in {error.retry_after:.0f}s."
+    elif isinstance(error, commands.UserInputError):
+        text = "I couldn't read that. Check the name and try again."
+    else:
+        log.error("!%s failed", ctx.command, exc_info=error)
+        text = "Something went wrong with that. It's been logged."
+    try:
+        await ctx.send(text, delete_after=10)
+    except discord.HTTPException:
+        log.debug("could not deliver an error message", exc_info=True)
+
 # ──────────────────────────────────────────────────────────────
 # Lifecycle
 # ──────────────────────────────────────────────────────────────
@@ -166,11 +210,7 @@ async def setup_hook():
 @bot.event
 async def on_ready():
     log.info("Logged in as %s (ID: %s)", bot.user, bot.user.id)
-    # Friendly default presence
-    try:
-        await bot.change_presence(activity=discord.Game(name="/help"))
-    except Exception:
-        pass
+    # The status line belongs to cogs/status_rotator.py.
 
 # ──────────────────────────────────────────────────────────────
 # Simple healthcheck (prefix)
@@ -185,4 +225,6 @@ async def ping(ctx: commands.Context):
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("Missing DISCORD_TOKEN env var")
-    bot.run(TOKEN)
+    # log_handler=None: logging is set up above, and discord.py adding its own
+    # printed every one of its lines twice.
+    bot.run(TOKEN, log_handler=None)

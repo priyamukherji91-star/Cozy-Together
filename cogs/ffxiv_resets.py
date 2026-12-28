@@ -7,16 +7,12 @@ from datetime import datetime, timedelta, timezone, time as dtime
 from pathlib import Path
 
 import discord
+
+from common import ids
 from discord.ext import commands, tasks
 from discord import app_commands
 
 from common import lines, storage
-
-try:
-    from zoneinfo import ZoneInfo  # py3.9+
-except Exception:
-    ZoneInfo = None  # type: ignore
-
 
 LOG = logging.getLogger(__name__)
 
@@ -28,8 +24,8 @@ STATE_PATH = storage.DATA_DIR / "ffxiv_resets.json"
 LEGACY_STATE_PATH = Path("/data/ffxiv_resets.json")
 
 # Cozy: default channel for daily/weekly posts
-DEFAULT_CHANNEL_ID = 1425974792745648252
-TEST_CHANNEL_ID = 1426295618934149212
+DEFAULT_CHANNEL_ID = ids.GENERAL_CHANNEL_ID
+TEST_CHANNEL_ID = ids.PANEL_CHANNEL_ID
 
 # DST-proof schedule: anchor to UTC, not local time
 # FFXIV Daily Reset: 15:00 UTC
@@ -42,7 +38,7 @@ WEEKLY_RESET_WEEKDAY = 1  # Monday=0, Tuesday=1, ...
 
 # Optional: restrict admin commands to these roles (or admin permission)
 # Ghoul and Mama Cat, by ID: a role name is something anyone with Manage Roles can copy.
-TEST_ALLOWED_ROLE_IDS = {1425977436859797595, 1426194314337189949}
+TEST_ALLOWED_ROLE_IDS = {ids.GHOUL_ROLE_ID, ids.MAMA_CAT_ROLE_ID}
 
 
 DAILY_LINES: tuple[str, ...] = lines.register(
@@ -81,7 +77,7 @@ DAILY_LINES: tuple[str, ...] = lines.register(
         "For someone allegedly touched by destiny, you do lounge remarkably hard.",
         "The Scions crossed continents, dimensions, and death itself. You can manage a roulette.",
     ],
-    where="the daily reset post, 8am UTC",
+    where="the daily reset post, 3pm UTC",
 )
 
 WEEKLY_LINES: tuple[str, ...] = lines.register(
@@ -95,7 +91,7 @@ WEEKLY_LINES: tuple[str, ...] = lines.register(
         "Your weekly duties await. I would not call them enjoyable, but then neither are you.",
         "Your weeklies are up. How charming that Eorzea still believes in your potential.",
     ],
-    where="the weekly reset post, Tuesdays",
+    where="the weekly reset post, Tuesdays 8am UTC",
 )
 
 
@@ -210,15 +206,6 @@ def next_weekly_reset(now_utc: datetime) -> datetime:
     if days_ahead == 0 and base <= now_utc:
         days_ahead = 7
     return base + timedelta(days=days_ahead)
-
-
-def maybe_localize(dt_utc: datetime, tz_name: str) -> datetime | None:
-    if ZoneInfo is None:
-        return None
-    try:
-        return dt_utc.astimezone(ZoneInfo(tz_name))
-    except Exception:
-        return None
 
 
 class FFXIVResets(commands.Cog):
@@ -373,23 +360,13 @@ class FFXIVResets(commands.Cog):
         nd = next_daily_reset(now)
         nw = next_weekly_reset(now)
 
-        nd_lux = maybe_localize(nd, "Europe/Luxembourg")
-        nw_lux = maybe_localize(nw, "Europe/Luxembourg")
-
+        # Discord shows these in each reader's own timezone, so once is enough.
         lines = [
             f"Posting channel: <#{self._channel_id()}>",
             "",
-            f"**Next Daily Reset (UTC):** {fmt_dt(nd)}",
+            f"**Next Daily Reset:** {fmt_dt(nd)}",
+            f"**Next Weekly Reset:** {fmt_dt(nw)}",
         ]
-        if nd_lux:
-            lines.append(f"**Next Daily Reset (Lux):** {fmt_dt(nd_lux)}")
-
-        lines += [
-            "",
-            f"**Next Weekly Reset (UTC):** {fmt_dt(nw)}",
-        ]
-        if nw_lux:
-            lines.append(f"**Next Weekly Reset (Lux):** {fmt_dt(nw_lux)}")
 
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
 

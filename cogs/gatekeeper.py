@@ -13,22 +13,24 @@ import logging
 from typing import Optional
 
 import discord
+
+from common import ids
 from discord.ext import commands
 from discord import app_commands
 
 LOG = logging.getLogger(__name__)
 
 # ── IDs ─────────────────────────────────────────
-GUILD_ID             = 1425974791516586045
+GUILD_ID             = ids.GUILD_ID
 LANDING_ZONE_ID      = 1428313417244213298
-FRESH_MEAT_ID        = 1435680183700160662
-COZY_GREMLINS_ID     = 1425978340304621769
+FRESH_MEAT_ID        = ids.FRESH_MEAT_ROLE_ID
+COZY_GREMLINS_ID     = ids.COZY_GREMLINS_ROLE_ID
 
 ANNOUNCE_CHANNEL_ID  = 1440723935220994048
 
 # By ID, not name: a role anyone could create and call "Ghoul" shouldn't open this.
-MAMA_CAT_ROLE_ID   = 1426194314337189949
-GHOUL_ROLE_ID      = 1425977436859797595
+MAMA_CAT_ROLE_ID   = ids.MAMA_CAT_ROLE_ID
+GHOUL_ROLE_ID      = ids.GHOUL_ROLE_ID
 
 ACCEPT_EMOJIS = {"✅", "☑️", "✔️"}
 
@@ -214,13 +216,14 @@ class Gatekeeper(commands.Cog):
         if not me or not me.guild_permissions.manage_roles or me.top_role <= cozy:
             return
 
+        # The new role first: if anything fails, they still hold the old one.
         try:
-            if fresh and fresh in member.roles:
-                await member.remove_roles(fresh, reason="Accepted rules ✅ (gate)")
             if cozy not in member.roles:
                 await member.add_roles(cozy, reason="Accepted rules ✅ (gate)")
+            if fresh and fresh in member.roles:
+                await member.remove_roles(fresh, reason="Accepted rules ✅ (gate)")
         except Exception:
-            return
+            LOG.exception("gate: could not swap roles for member %s", member.id)
 
 # ──────────────────────────────────────────────
 async def setup(bot: commands.Bot):

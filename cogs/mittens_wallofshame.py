@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 import re
-import random
 import textwrap
 import discord
+
+from common import ids
 
 from common import lines
 from discord.ext import commands
@@ -11,7 +12,7 @@ from discord import app_commands
 # ── CONFIG ─────────────────────────────────────────────────────────
 WALL_CHANNEL_ID = 1426306248042614906   # wall-of-shame
 WALL_CHANNEL_NAME = "wall-of-shame"     # fallback by name
-FRESH_MEAT_ROLE_ID = 1435680183700160662
+FRESH_MEAT_ROLE_ID = ids.FRESH_MEAT_ROLE_ID
 
 # ── FOOTER LINES (Mittens’ judgments) ───────────────────────────────
 MITTENS_TAUNTS: tuple[str, ...] = lines.register(
@@ -62,6 +63,19 @@ def can_shame(member: discord.Member) -> bool:
     if getattr(member.guild_permissions, "administrator", False):
         return True
     return FRESH_MEAT_ROLE_ID not in {r.id for r in member.roles}
+
+def can_read(member: discord.Member, channel: discord.TextChannel | discord.Thread) -> bool:
+    """Whether the member can already see this channel's messages.
+
+    The bot can read far more than most members, so without this a link to a
+    staff channel would copy the message onto the public wall.
+    """
+    perms = channel.permissions_for(member)
+    if not (perms.view_channel and perms.read_message_history):
+        return False
+    if isinstance(channel, discord.Thread) and channel.is_private():
+        return perms.manage_threads or any(m.id == member.id for m in channel.members)
+    return True
 
 def pick_wall_channel(guild: discord.Guild) -> discord.TextChannel | None:
     """Find wall-of-shame channel by ID or name."""
@@ -197,6 +211,8 @@ class MittensWallSlash(commands.Cog):
             ch = interaction.guild.get_channel(channel_id)
             if not isinstance(ch, (discord.TextChannel, discord.Thread)):
                 return await interaction.response.send_message("Can't access that channel.", ephemeral=True)
+            if not can_read(member, ch):
+                return await interaction.response.send_message("Couldn't fetch that message.", ephemeral=True)
             target = await ch.fetch_message(message_id)
         except Exception:
             return await interaction.response.send_message("Couldn't fetch that message.", ephemeral=True)
@@ -218,12 +234,3 @@ async def setup(bot: commands.Bot):
     # Load cog & add context menu
     await bot.add_cog(MittensWallSlash(bot))
     bot.tree.add_command(send_to_wall_ctx)
-
-    # Force guild-scoped sync everywhere the bot is.
-    # This makes context menu + slash appear instantly in all servers.
-    for g in bot.guilds:
-        try:
-            await bot.tree.sync(guild=discord.Object(id=g.id))
-        except Exception:
-            # Don't hard-fail setup if one guild errors
-            pass

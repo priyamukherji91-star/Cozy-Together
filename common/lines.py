@@ -39,6 +39,7 @@ from __future__ import annotations
 import logging
 import random
 import re
+import string
 import threading
 from dataclasses import dataclass
 from typing import Iterable, Optional, Sequence
@@ -142,6 +143,8 @@ def _load() -> dict[str, list[str]]:
                     rows = [str(v) for v in value if isinstance(v, str) and v.strip()]
                     if rows:
                         clean[str(key)] = rows
+        if storage.is_unreadable(PATH):
+            return clean        # try the file again next time
         _overrides = clean
         if clean:
             log.info("[lines] %d pool(s) overridden: %s", len(clean), ", ".join(sorted(clean)))
@@ -172,6 +175,17 @@ def pick(key: str, *, avoid: Optional[str] = None) -> str:
     return random.choice(choices)
 
 
+def render(key: str, **values: str) -> str:
+    """Pick a line and fill it in. A broken saved line costs that line only."""
+    line = pick(key)
+    try:
+        return line.format(**values)
+    except (ValueError, LookupError, AttributeError):
+        log.warning("[lines] %s has a line that can't be filled in: %r", key, line)
+    known = _POOLS.get(key)
+    return random.choice(known.default).format(**values) if known else ""
+
+
 def is_overridden(key: str) -> bool:
     with _LOCK:
         return key in _load()
@@ -191,6 +205,21 @@ def check(key: str, text: str) -> str:
         raise LineError("An empty line isn't much of a line.")
     if len(line) > MAX_LINE:
         raise LineError(f"That's {len(line)} characters; the limit is {MAX_LINE}.")
+
+    if known.allowed:
+        # These go through str.format, where a stray brace raises.
+        try:
+            odd = any(
+                name is not None and (not name.isidentifier() or spec or conv)
+                for _, name, spec, conv in string.Formatter().parse(line)
+            )
+        except ValueError:
+            odd = True
+        if odd:
+            raise LineError(
+                "There's a stray `{` or `}` in that. Curly brackets are only for "
+                "placeholders here; to show one, type it twice."
+            )
 
     used = _placeholders(line)
     unknown = used - known.allowed

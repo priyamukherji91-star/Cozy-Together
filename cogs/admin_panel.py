@@ -101,6 +101,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from common import ids
 from common import lines as lines_registry
 from common import storage
 
@@ -108,15 +109,15 @@ log = logging.getLogger("cozy.admin_panel")
 
 # Where the panel lives: the staff channel that already collects the output of
 # some of its own buttons — the status ideas land here.
-PANEL_CHANNEL_ID = 1426295618934149212
+PANEL_CHANNEL_ID = ids.PANEL_CHANNEL_ID
 
 # Who the panel is for. The same pair `events.py` and
 # `ffxiv_resets.py` check for their own staff gates, re-stated rather than
 # imported so that one cog failing to load can't take the panel's door with it.
-STAFF_ROLE_IDS: frozenset[int] = frozenset({1426194314337189949, 1425977436859797595})
+STAFF_ROLE_IDS: frozenset[int] = frozenset({ids.MAMA_CAT_ROLE_ID, ids.GHOUL_ROLE_ID})
 
 # The narrowest gate: one account, by id. Matches `pet_care.OWNER_USER_ID`.
-OWNER_USER_ID = 1130859582407847977
+OWNER_USER_ID = ids.OWNER_USER_ID
 
 PANEL_PATH = storage.DATA_DIR / "admin_panel.json"
 
@@ -485,6 +486,20 @@ class PurgeModal(_Modal):
         await _call(interaction, self.action.command, amount=int(raw), **self.gathered)
 
 
+class ReasonModal(_Modal):
+    """Why. The member came from the dropdown behind this."""
+
+    reason = discord.ui.TextInput(
+        label="What for? They will see this.", style=discord.TextStyle.paragraph,
+        max_length=400, required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await _call(
+            interaction, self.action.command, reason=str(self.reason.value).strip(), **self.gathered
+        )
+
+
 class BirthdayModal(_Modal):
     """The date. The member came from the dropdown behind this."""
 
@@ -503,6 +518,7 @@ class BirthdayModal(_Modal):
 
 _MODALS: dict[str, type[_Modal]] = {
     "purge": PurgeModal,
+    "reason": ReasonModal,
     "birthday": BirthdayModal,
 }
 
@@ -740,10 +756,14 @@ class Screen(discord.ui.View):
         self.session = session
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id == self.session.member.id:
-            return True
-        await _fail(interaction, "That isn't your panel.")
-        return False
+        if interaction.user.id != self.session.member.id:
+            await _fail(interaction, "That isn't your panel.")
+            return False
+        # A screen stays open after a role is taken away, so ask again each press.
+        if not may_open(interaction.user):
+            await _fail(interaction, DENY)
+            return False
+        return True
 
     async def on_error(
         self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item
@@ -804,6 +824,9 @@ class ActionButton(discord.ui.Button):
             await interaction.response.send_message(
                 f"⏸️ {self.action.parked}", ephemeral=True
             )
+            return
+        if not _passes(self.action.gate, interaction.user):
+            await _fail(interaction, DENY)
             return
         self.session.values.clear()
         if self.action.opens:
@@ -1653,6 +1676,13 @@ def _sections() -> tuple[Section, ...]:
             Action("Untimeout", "🕊️", "mod", "untimeout",
                    blurb="Let a member out early.",
                    picks=(_USER,)),
+            Action("Warn", "⚠️", "mod", "warn",
+                   blurb="Write a warning down and send it to them privately.",
+                   style=discord.ButtonStyle.danger,
+                   picks=(_USER,), modal="reason"),
+            Action("Member history", "📜", "mod", "history",
+                   blurb="Every warning and timeout Mittens has recorded for a member. Only you see it.",
+                   picks=(_USER,)),
         )),
         Section("Bot Panels", "🚪", (
             Action("Repost Landing Zone and Get Roles Panels", "🚪", "admin", "setup_panels",
@@ -1775,6 +1805,7 @@ class AdminPanel(commands.Cog):
         self._warning: Optional[str] = None
         self._broken: list[str] = []
         self._repost: Optional[asyncio.Task] = None
+        self._repost_wanted = False
         self._last_place = 0.0
         self._lock = asyncio.Lock()
 
@@ -1923,8 +1954,10 @@ class AdminPanel(commands.Cog):
 
     async def _place(
         self, channel: discord.TextChannel, *, force: bool = False, sweep: bool = False
-    ) -> None:
+    ) -> Optional[bool]:
         """Post a fresh panel at the bottom and clear the old one above it.
+
+        True if one went up, False if the rate floor refused, None if Discord did.
 
         `force` skips the rate floor — for `/adminpanel`, where a human has asked
         for it directly and waiting the floor out would just look broken.
@@ -1936,7 +1969,7 @@ class AdminPanel(commands.Cog):
         async with self._lock:
             now = time.monotonic()
             if not force and now - self._last_place < MIN_PLACE_INTERVAL:
-                return
+                return False
             self._last_place = now
 
             old = self._panel
@@ -1956,10 +1989,10 @@ class AdminPanel(commands.Cog):
                 fresh = await channel.send(embed=embed, view=view)
             except discord.Forbidden:
                 log.warning("[panel] cannot post in #%s", channel.name)
-                return
+                return None
             except Exception:
                 log.exception("[panel] could not post the panel")
-                return
+                return None
 
             self._panel = fresh
             log.info("[panel] panel %s placed in #%s", fresh.id, channel.name)
@@ -1991,12 +2024,11 @@ class AdminPanel(commands.Cog):
                     await fresh.edit(embed=embed, view=view)
                 except Exception:
                     log.debug("[panel] could not annotate the panel", exc_info=True)
+            return True
 
     async def repost(self, channel: discord.TextChannel) -> None:
         """Force a fresh panel."""
         self._panel = None           # whatever it pointed at may have been purged
-        if self._repost and not self._repost.done():
-            self._repost.cancel()    # don't let a queued move double up behind us
         await self._place(channel, force=True, sweep=True)
 
     async def _needs_moving(self, channel: discord.TextChannel) -> bool:
@@ -2011,30 +2043,29 @@ class AdminPanel(commands.Cog):
         return True
 
     async def _repost_soon(self) -> None:
-        """Debounced: a burst of conversation costs exactly one repost.
+        """One worker, looping while anybody still wants the panel moved.
 
-        The rate floor is waited out here rather than enforced by dropping the
-        move. Skipping it outright means anything happening within
-        MIN_PLACE_INTERVAL of a placement loses its move entirely and leaves the
-        panel stranded above the newest post until somebody else speaks.
+        Nothing cancels it: a cancellation landing inside `_place` kills the
+        placement half done, and the replacement is then refused by the rate
+        floor. `pet_care._repost_soon` has the full story. The floor is waited
+        out rather than dropped, so a move is never lost.
         """
-        try:
+        while self._repost_wanted:
+            self._repost_wanted = False
             await asyncio.sleep(REPOST_DEBOUNCE)
             waited = time.monotonic() - self._last_place
             if waited < MIN_PLACE_INTERVAL:
                 await asyncio.sleep(MIN_PLACE_INTERVAL - waited)
-        except asyncio.CancelledError:
-            return
-        channel = self._channel()
-        if channel is None:
-            return
-        if await self._needs_moving(channel):
-            await self._place(channel)
+            channel = self._channel()
+            if channel is None:
+                return
+            if await self._needs_moving(channel) and await self._place(channel) is False:
+                self._repost_wanted = True      # refused by the floor: ask again
 
     def _schedule_repost(self) -> None:
-        if self._repost and not self._repost.done():
-            self._repost.cancel()
-        self._repost = asyncio.create_task(self._repost_soon())
+        self._repost_wanted = True
+        if self._repost is None or self._repost.done():
+            self._repost = asyncio.create_task(self._repost_soon())
 
     async def _boot(self) -> None:
         await self.bot.wait_until_ready()

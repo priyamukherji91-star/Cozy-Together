@@ -46,6 +46,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from common import ids
 from petcare import pet_profile, pet_registry, storage
 
 log = logging.getLogger(__name__)
@@ -53,7 +54,7 @@ log = logging.getLogger(__name__)
 # ──────────────────────────────────────────────────────────────
 # CONFIG
 # ──────────────────────────────────────────────────────────────
-GUILD_ID = 1425974791516586045
+GUILD_ID = ids.GUILD_ID
 
 # The pet channel: the panel lives here, and so does everything you do with it.
 PET_CARE_CHANNEL_ID = 1537820996390883440
@@ -72,7 +73,7 @@ PET_CLAIM_CHANNEL_IDS: frozenset[int] = frozenset(
 )
 
 # May add photos to any pet's album, and make or remove anyone's main photo.
-OWNER_USER_ID = 1130859582407847977
+OWNER_USER_ID = ids.OWNER_USER_ID
 
 PHOTO_MENU_NAME = "Pet photo"
 
@@ -1021,11 +1022,11 @@ class PetCare(commands.Cog):
 
     async def _place_panel(
         self, channel: discord.TextChannel, *, force: bool = False, sweep: bool = False
-    ) -> bool:
+    ) -> bool | None:
         """Put a fresh panel at the bottom and clear the one above it.
 
-        **Returns whether a panel actually went up**, so a caller that was
-        refused by the rate floor can ask again instead of assuming it moved.
+        True if a panel went up, False if the rate floor refused it (ask again),
+        None if Discord did (asking again would only repeat it forever).
 
         `force` skips the circuit breaker — for `/petpanel`, where a human has
         asked for it directly and waiting out the floor would just look broken.
@@ -1058,10 +1059,10 @@ class PetCare(commands.Cog):
                 fresh = await channel.send(embed=embed, view=view)
             except discord.Forbidden:
                 log.warning("[pets] cannot post the panel in #%s", channel.name)
-                return False
+                return None
             except Exception:
                 log.exception("[pets] could not post the panel")
-                return False
+                return None
 
             self._panel = fresh
             log.info(
@@ -1111,7 +1112,7 @@ class PetCare(commands.Cog):
                 channel = self._channel()
                 if channel is None:
                     return
-                if not await self._place_panel(channel):
+                if await self._place_panel(channel) is False:
                     # Refused by the floor, because something else placed a
                     # panel while we waited. Ask again rather than losing it.
                     self._repost_wanted = True
@@ -1406,26 +1407,33 @@ class PetCare(commands.Cog):
         if not self._may_curate(interaction.user, pet):
             return await say("❌ You can only add photos to your own pets.")
 
-        try:
-            raws = [await a.read() for a in images]
-        except Exception:
-            log.exception("[pets] could not download a photo for the album")
-            return await say("❌ I couldn't download that photo.")
+        # One at a time, so ten large photos are never all in memory at once.
+        added = 0
+        problem = ""
+        for image in images:
+            try:
+                raw = await image.read()
+            except Exception:
+                log.exception("[pets] could not download a photo for the album")
+                problem = "I couldn't download that photo."
+                continue
+            try:
+                pet, count = await asyncio.to_thread(
+                    pet_registry.add_to_album, guild.id, pet.pet_id, [raw]
+                )
+                added += count
+            except pet_registry.PetError as e:
+                problem = str(e)
+            except Exception:
+                log.exception("[pets] album add failed for %s", pet_id)
+                problem = "Something went wrong saving that. Try again in a moment."
 
-        try:
-            pet, added = await asyncio.to_thread(
-                pet_registry.add_to_album, guild.id, pet.pet_id, raws
-            )
-        except pet_registry.PetError as e:
-            return await say(f"❌ {e}")
-        except Exception:
-            log.exception("[pets] album add failed for %s", pet_id)
-            return await say("❌ Something went wrong saving that. Try again in a moment.")
-
+        if not added:
+            return await say(f"❌ {problem}")
         text = f"📷 Added {_plural(added, 'photo')} to **{pet.name}**'s album"
         text += f" — {len(pet.album)} of {pet_registry.MAX_ALBUM}."
-        if added < len(raws):
-            text += f" The album is full, so {len(raws) - added} didn't fit."
+        if added < len(images):
+            text += f"\n⚠️ {len(images) - added} didn't go in: {problem}"
         await say(text)
 
     # ── right-click → Apps → Pet photo ────────────────────────────────────────

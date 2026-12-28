@@ -44,8 +44,8 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from discord.utils import MISSING
 
-from cogs.admin_panel import PANEL_CHANNEL_ID
-from common import storage
+from common import ids, storage
+from common.ids import PANEL_CHANNEL_ID
 
 try:
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError  # py3.9+
@@ -58,12 +58,12 @@ LOG = logging.getLogger(__name__)
 # ──────────────────────────────────────────────────────────────
 # CONFIG  (hardcoded constants, matching the existing cogs)
 # ──────────────────────────────────────────────────────────────
-GUILD_ID = 1425974791516586045
+GUILD_ID = ids.GUILD_ID
 FORUM_CHANNEL_ID = 1441764350930063400   # events forum (forum channel, not text)
-GENERAL_CHANNEL_ID = 1425974792745648252  # where the announcement is posted
+GENERAL_CHANNEL_ID = ids.GENERAL_CHANNEL_ID  # where the announcement is posted
 
 # /event may only be invoked from this channel...
-COMMAND_CHANNEL_ID = 1429796227192459264
+COMMAND_CHANNEL_ID = ids.ADMIN_COMMAND_CHANNEL_ID
 # ...or from #general, which is where Event Managers run it: the admin channel is
 # staff-only, so the role alone would otherwise grant a command with nowhere to
 # use it. Nothing leaks by running it in public — every reply the invoker gets is
@@ -74,9 +74,9 @@ COMMAND_CHANNEL_ID = 1429796227192459264
 # day the panel moves.
 COMMAND_CHANNEL_IDS = {COMMAND_CHANNEL_ID, GENERAL_CHANNEL_ID, PANEL_CHANNEL_ID}
 # ...and only by members holding one of these roles. The third is Event Manager:
-# it grants `/event` and nothing else — the staff panel keeps its own, narrower
+# it grants the event commands and nothing else — the staff panel keeps its own, narrower
 # list in `admin_panel.STAFF_ROLE_IDS`, so this set widening can't open that door.
-ALLOWED_ROLE_IDS = {1425977436859797595, 1426194314337189949, 1551947446483943506}
+ALLOWED_ROLE_IDS = {ids.GHOUL_ROLE_ID, ids.MAMA_CAT_ROLE_ID, ids.EVENT_MANAGER_ROLE_ID}
 
 # Everyone is UK-based, so typed times are always UK local. "Europe/London" is the
 # tz-database name for the UK zone; it auto-handles GMT/BST.
@@ -113,6 +113,9 @@ EVENT_NAME_MAX = 100
 EVENT_DESC_MAX = 1000
 EVENT_LOCATION_MAX = 100
 THREAD_NAME_MAX = 100
+
+THREAD_LINE = "\n\n💬 Discussion thread: "
+MAX_REPEATS = 8
 
 
 # ──────────────────────────────────────────────────────────────
@@ -192,6 +195,39 @@ def _event_url(guild_id: int, event_id: int) -> str:
     return f"https://discord.com/events/{guild_id}/{event_id}"
 
 
+def _opening_post(name: str, description: str, start_unix: int, event_link: str) -> str:
+    return (
+        f"**{name}**\n\n"
+        f"{description}\n\n"
+        f"🗓️ Starts <t:{start_unix}:F> (<t:{start_unix}:R>)\n"
+        f"📅 Event: {event_link}\n\n"
+        f"Use this thread to chat about it."
+    )
+
+
+def _with_thread_link(description: str, thread_link: Optional[str]) -> str:
+    """The event's description with its discussion link, when there's room."""
+    line = f"{THREAD_LINE}{thread_link}" if thread_link else ""
+    if len(description) + len(line) <= EVENT_DESC_MAX:
+        description += line
+    return description[:EVENT_DESC_MAX]
+
+
+def _without_thread_link(description: Optional[str]) -> str:
+    return (description or "").split(THREAD_LINE, 1)[0].strip()
+
+
+def _time_text(local: datetime) -> str:
+    """The way `_parse_time` reads it: 7:30pm."""
+    return local.strftime("%I:%M%p").lstrip("0").lower()
+
+
+def _weeks_later(start: datetime, weeks: int) -> datetime:
+    """The same UK clock time that many weeks on, across a clock change too."""
+    local = start.astimezone(_tz(UK_TZ_NAME)).replace(tzinfo=None) + timedelta(weeks=weeks)
+    return local.replace(tzinfo=_tz(UK_TZ_NAME)).astimezone(timezone.utc)
+
+
 def _is_image(attachment: discord.Attachment) -> bool:
     return (attachment.content_type or "").lower().startswith("image/")
 
@@ -254,6 +290,70 @@ class EventModal(discord.ui.Modal, title="Create an event"):
             await interaction.followup.send(msg, ephemeral=True)
         else:
             await interaction.response.send_message(msg, ephemeral=True)
+
+
+class EventEditModal(discord.ui.Modal, title="Edit the event"):
+    """The same five boxes as `/event`, filled in with what's there now."""
+
+    def __init__(self, cog: "EventsCog", event: discord.ScheduledEvent):
+        super().__init__()
+        self.cog = cog
+        self.event_id = event.id
+        local = event.start_time.astimezone(_tz(UK_TZ_NAME))
+        minutes = ""
+        if event.end_time is not None:
+            minutes = str(int((event.end_time - event.start_time).total_seconds() // 60))
+        self.name = discord.ui.TextInput(
+            label="Event name", default=event.name, max_length=EVENT_NAME_MAX
+        )
+        self.date = discord.ui.TextInput(
+            label="Date (YYYY-MM-DD)", default=local.strftime("%Y-%m-%d"), max_length=10
+        )
+        self.time = discord.ui.TextInput(
+            label="Start time, UK (AM/PM)", default=_time_text(local), max_length=8
+        )
+        self.description = discord.ui.TextInput(
+            label="Description", style=discord.TextStyle.paragraph, max_length=EVENT_DESC_MAX,
+            required=False,
+            default=_without_thread_link(event.description)[:EVENT_DESC_MAX] or None,
+        )
+        self.duration = discord.ui.TextInput(
+            label="Minutes long (blank keeps it as it is)", required=False, max_length=5,
+            default=minutes if len(minutes) <= 5 else None,
+        )
+        for box in (self.name, self.date, self.time, self.description, self.duration):
+            self.add_item(box)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.cog._edit_event(interaction, self)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        LOG.exception("EventEditModal failed", exc_info=error)
+        await _say(interaction, "Something went wrong changing the event. Check it in Events.")
+
+
+class CancelEventView(discord.ui.View):
+    def __init__(self, cog: "EventsCog", event_id: int):
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.event_id = event_id
+
+    @discord.ui.button(label="Yes, cancel it", style=discord.ButtonStyle.danger)
+    async def yes(self, interaction: discord.Interaction, _b: discord.ui.Button) -> None:
+        self.stop()
+        await self.cog._cancel_event(interaction, self.event_id)
+
+    @discord.ui.button(label="Keep it", style=discord.ButtonStyle.secondary)
+    async def no(self, interaction: discord.Interaction, _b: discord.ui.Button) -> None:
+        self.stop()
+        await interaction.response.edit_message(content="Left alone.", view=None)
+
+
+async def _say(interaction: discord.Interaction, text: str) -> None:
+    if interaction.response.is_done():
+        await interaction.followup.send(text, ephemeral=True)
+    else:
+        await interaction.response.send_message(text, ephemeral=True)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -394,13 +494,7 @@ class EventsCog(commands.Cog):
         event_link = _event_url(guild.id, scheduled_event.id)
 
         # ── Step 2: forum post/thread ──────────────────────────
-        opening_post = (
-            f"**{name}**\n\n"
-            f"{description}\n\n"
-            f"🗓️ Starts <t:{start_unix}:F> (<t:{start_unix}:R>)\n"
-            f"📅 Event: {event_link}\n\n"
-            f"Use this thread to chat about it."
-        )
+        opening_post = _opening_post(name, description, start_unix, event_link)
         try:
             tags = _pick_forum_tags(forum)
             # No file attachment here on purpose: the event link in the opening post
@@ -441,10 +535,7 @@ class EventsCog(commands.Cog):
             LOG.exception("Failed to persist event->thread mapping (reminder may omit the thread link)")
 
         # ── Step 3: tie the event back to the thread ───────────
-        tied_description = description
-        link_line = f"\n\n💬 Discussion thread: {thread_link}"
-        if len(tied_description) + len(link_line) <= EVENT_DESC_MAX:
-            tied_description = tied_description + link_line
+        tied_description = _with_thread_link(description, thread_link)
         try:
             await scheduled_event.edit(
                 description=tied_description[:EVENT_DESC_MAX],
@@ -497,6 +588,276 @@ class EventsCog(commands.Cog):
         await interaction.followup.send(summary, ephemeral=True)
 
     # ──────────────────────────────────────────────────────────
+    # /event_edit, /event_cancel, /event_repeat
+    #
+    # Commands of their own rather than /event subcommands: Discord won't run a
+    # command that has subcommands, so /event itself would have had to change.
+    # ──────────────────────────────────────────────────────────
+    async def _allowed(self, interaction: discord.Interaction) -> bool:
+        """The same two gates as /event. Answers the interaction when it's a no."""
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            text = "Guild only."
+        elif interaction.channel is None or interaction.channel.id not in COMMAND_CHANNEL_IDS:
+            text = f"Use this in <#{COMMAND_CHANNEL_ID}> or <#{GENERAL_CHANNEL_ID}>."
+        elif not any(role.id in ALLOWED_ROLE_IDS for role in interaction.user.roles):
+            text = "You don’t have paws for that. 🐾"
+        else:
+            return True
+        await _say(interaction, text)
+        return False
+
+    async def _find_event(
+        self, guild: discord.Guild, raw: str, *, fresh: bool = False
+    ) -> Optional[discord.ScheduledEvent]:
+        """An event that hasn't started yet, from what the picker handed over."""
+        if not raw.isascii() or not raw.isdigit():
+            return None
+        found = None if fresh else guild.get_scheduled_event(int(raw))
+        if found is None:
+            try:
+                found = await guild.fetch_scheduled_event(int(raw))
+            except discord.HTTPException:
+                return None
+        return found if found.status is discord.EventStatus.scheduled else None
+
+    async def _event_choices(
+        self, interaction: discord.Interaction, current: str
+    ) -> List[app_commands.Choice[str]]:
+        if interaction.guild is None:
+            return []
+        needle = current.strip().casefold()
+        coming = sorted(
+            (
+                ev for ev in interaction.guild.scheduled_events
+                if ev.status is discord.EventStatus.scheduled and needle in ev.name.casefold()
+            ),
+            key=lambda ev: ev.start_time,
+        )
+        return [
+            app_commands.Choice(
+                name=f"{ev.start_time.astimezone(_tz(UK_TZ_NAME)):%d %b %H:%M} · {ev.name}"[:100],
+                value=str(ev.id),
+            )
+            for ev in coming[:25]
+        ]
+
+    async def _thread_of(
+        self, guild: discord.Guild, url: Optional[str]
+    ) -> Optional[discord.Thread]:
+        tail = (url or "").rstrip("/").rsplit("/", 1)[-1]
+        if not tail.isdigit():
+            return None
+        try:
+            found = guild.get_thread(int(tail)) or await guild.fetch_channel(int(tail))
+        except discord.HTTPException:
+            return None
+        return found if isinstance(found, discord.Thread) else None
+
+    async def _tell(self, guild: discord.Guild, thread: Optional[discord.Thread], text: str) -> None:
+        """Say it in #general and in the discussion thread. Neither is fatal."""
+        for place in (guild.get_channel(GENERAL_CHANNEL_ID), thread):
+            if place is None:
+                continue
+            try:
+                await place.send(text, allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                LOG.warning("Could not post an event update in %s", place.id, exc_info=True)
+
+    @app_commands.command(name="event_edit", description="Change an upcoming event's name, time or description.")
+    @app_commands.describe(event="Which event")
+    @app_commands.autocomplete(event=_event_choices)
+    async def event_edit(self, interaction: discord.Interaction, event: str) -> None:
+        if not await self._allowed(interaction):
+            return
+        found = await self._find_event(interaction.guild, event)
+        if found is None:
+            return await _say(interaction, "I can't find that one. Pick an upcoming event from the list.")
+        await interaction.response.send_modal(EventEditModal(self, found))
+
+    async def _edit_event(self, interaction: discord.Interaction, modal: EventEditModal) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild = interaction.guild
+        ev = await self._find_event(guild, str(modal.event_id), fresh=True)
+        if ev is None:
+            return await _say(interaction, "That event has started, or it's gone.")
+
+        name = modal.name.value.strip()
+        description = modal.description.value.strip()
+        if not name:
+            return await _say(interaction, "The event needs a name.")
+        try:
+            start = _parse_start_utc(modal.date.value, modal.time.value)
+            typed = modal.duration.value.strip()
+            length = timedelta(minutes=_parse_duration(typed)) if typed else None
+        except (ValueError, RuntimeError) as exc:
+            return await _say(interaction, str(exc))
+
+        # The form shows whole minutes, so compare whole minutes.
+        moved = start != ev.start_time.replace(second=0, microsecond=0)
+        if not moved:
+            start = ev.start_time
+        elif start <= datetime.now(timezone.utc):
+            return await _say(interaction, "That start time (UK time) is in the past.")
+        if length is None and ev.end_time is not None:
+            length = ev.end_time - ev.start_time
+
+        async with self._state_lock:
+            threads = self._load_state()["threads"]
+        url = self._thread_for(ev, threads)
+        changes = {"name": name, "description": _with_thread_link(description, url)}
+        if moved:
+            changes["start_time"] = start
+        if length is not None:
+            changes["end_time"] = start + length
+        try:
+            await ev.edit(**changes)
+        except discord.HTTPException as exc:
+            LOG.exception("event edit failed")
+            return await _say(interaction, f"Discord rejected the change: {exc.text or exc}")
+
+        if moved:       # a reminder already sent was for the old time
+            async with self._state_lock:
+                state = self._load_state()
+                if state["sent"].pop(f"{ev.id}:{REMINDER_OFFSET_KEY}", None):
+                    self._save_state(state)
+
+        thread = await self._thread_of(guild, url)
+        # Repeats share one thread, and its opening post is about the first of them.
+        if thread is not None and list(threads.values()).count(url) <= 1:
+            await self._refresh_thread(
+                thread, name, _opening_post(name, description, int(start.timestamp()), _event_url(guild.id, ev.id))
+            )
+        if moved:
+            unix = int(start.timestamp())
+            await self._tell(
+                guild, thread,
+                f"🗓️ **{name}** has moved to <t:{unix}:F> (<t:{unix}:R>).\n{_event_url(guild.id, ev.id)}",
+            )
+        await _say(interaction, f"Changed. 🐾\n{_event_url(guild.id, ev.id)}")
+
+    async def _refresh_thread(self, thread: discord.Thread, name: str, content: str) -> None:
+        try:
+            # A forum post's first message shares the thread's id.
+            first = await thread.fetch_message(thread.id)
+            if self.bot.user is None or first.author.id != self.bot.user.id:
+                return
+            if len(content) <= 2000 and first.content != content:
+                await first.edit(content=content)
+            if thread.name != name[:THREAD_NAME_MAX]:
+                await thread.edit(name=name[:THREAD_NAME_MAX])
+        except discord.HTTPException:
+            LOG.warning("Could not update the thread for %r", name, exc_info=True)
+
+    @app_commands.command(name="event_cancel", description="Call off an upcoming event.")
+    @app_commands.describe(event="Which event")
+    @app_commands.autocomplete(event=_event_choices)
+    async def event_cancel(self, interaction: discord.Interaction, event: str) -> None:
+        if not await self._allowed(interaction):
+            return
+        found = await self._find_event(interaction.guild, event)
+        if found is None:
+            return await _say(interaction, "I can't find that one. Pick an upcoming event from the list.")
+        await interaction.response.send_message(
+            f"Cancel **{found.name}**, <t:{int(found.start_time.timestamp())}:F>? "
+            "I'll say so in #general and in its thread. The thread stays.",
+            view=CancelEventView(self, found.id), ephemeral=True,
+        )
+
+    async def _cancel_event(self, interaction: discord.Interaction, event_id: int) -> None:
+        await interaction.response.edit_message(content="Cancelling…", view=None)
+        guild = interaction.guild
+        ev = await self._find_event(guild, str(event_id), fresh=True)
+        if ev is None:
+            return await interaction.edit_original_response(content="That event has started, or it's gone.")
+        async with self._state_lock:
+            url = self._thread_for(ev, self._load_state()["threads"])
+        try:
+            await ev.cancel()
+        except discord.HTTPException as exc:
+            LOG.exception("event cancel failed")
+            return await interaction.edit_original_response(
+                content=f"Discord wouldn't cancel it: {exc.text or exc}"
+            )
+        await self._tell(
+            guild, await self._thread_of(guild, url),
+            f"❌ **{ev.name}** on <t:{int(ev.start_time.timestamp())}:F> has been cancelled.",
+        )
+        await interaction.edit_original_response(content=f"**{ev.name}** is cancelled. 🐾")
+
+    @app_commands.command(name="event_repeat", description="Copy an upcoming event to the weeks after it.")
+    @app_commands.describe(
+        event="Which event", every="How far apart", times="How many more to add (1–8)"
+    )
+    @app_commands.choices(every=[
+        app_commands.Choice(name="every week", value=1),
+        app_commands.Choice(name="every 2 weeks", value=2),
+        app_commands.Choice(name="every 4 weeks", value=4),
+    ])
+    @app_commands.autocomplete(event=_event_choices)
+    async def event_repeat(
+        self, interaction: discord.Interaction, event: str,
+        every: app_commands.Choice[int], times: app_commands.Range[int, 1, MAX_REPEATS],
+    ) -> None:
+        if not await self._allowed(interaction):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild = interaction.guild
+        ev = await self._find_event(guild, event)
+        if ev is None:
+            return await _say(interaction, "I can't find that one. Pick an upcoming event from the list.")
+
+        cover = MISSING
+        if ev.cover_image is not None:
+            try:
+                cover = await ev.cover_image.read()
+            except discord.HTTPException:
+                LOG.warning("Could not copy the cover of event %s", ev.id, exc_info=True)
+        async with self._state_lock:
+            url = self._thread_for(ev, self._load_state()["threads"])
+        where = (
+            {"location": ev.location or "See the description"}
+            if ev.entity_type is discord.EntityType.external else {"channel": ev.channel}
+        )
+
+        dates: List[int] = []
+        problem = ""
+        for n in range(1, times + 1):
+            start = _weeks_later(ev.start_time, every.value * n)
+            try:
+                copy = await guild.create_scheduled_event(
+                    name=ev.name,
+                    description=ev.description or MISSING,
+                    start_time=start,
+                    end_time=start + (ev.end_time - ev.start_time) if ev.end_time else MISSING,
+                    entity_type=ev.entity_type,
+                    privacy_level=discord.PrivacyLevel.guild_only,
+                    image=cover,
+                    **where,
+                )
+            except discord.HTTPException as exc:
+                LOG.exception("event repeat failed")
+                problem = f"\n⚠️ Then Discord stopped me: {exc.text or exc}"
+                break
+            dates.append(int(start.timestamp()))
+            if url:     # they share the original's thread
+                async with self._state_lock:
+                    state = self._load_state()
+                    state["threads"][str(copy.id)] = url
+                    self._save_state(state)
+
+        if not dates:
+            return await _say(interaction, f"No repeats were added.{problem}")
+        listed = "\n".join(f"• <t:{unix}:F>" for unix in dates)
+        await self._tell(
+            guild, await self._thread_of(guild, url), f"🔁 **{ev.name}** will be back:\n{listed}"
+        )
+        await _say(
+            interaction,
+            f"Added {len(dates)}. Each one is its own event, so you can edit or cancel "
+            f"them separately.\n{listed}{problem}",
+        )
+
+    # ──────────────────────────────────────────────────────────
     # Small helpers
     # ──────────────────────────────────────────────────────────
     @staticmethod
@@ -540,6 +901,8 @@ class EventsCog(commands.Cog):
             threads: Dict[str, str] = state["threads"]
             live_ids = set()
             changed = False
+            dm_queue: Dict[str, list] = state["dms"]
+            to_dm = []
 
             for ev in events:
                 try:
@@ -548,10 +911,17 @@ class EventsCog(commands.Cog):
                     live_ids.add(str(ev.id))
 
                     key = f"{ev.id}:{REMINDER_OFFSET_KEY}"
+                    trigger = ev.start_time - REMINDER_OFFSET
                     if key in sent:
+                        # Still listed means a restart interrupted the DMs.
+                        if str(ev.id) in dm_queue:
+                            if trigger <= now <= trigger + REMINDER_CATCHUP_GRACE:
+                                to_dm.append(ev)
+                            else:
+                                del dm_queue[str(ev.id)]
+                                changed = True
                         continue
 
-                    trigger = ev.start_time - REMINDER_OFFSET
                     if now < trigger:
                         continue  # not time yet
 
@@ -564,8 +934,10 @@ class EventsCog(commands.Cog):
 
                     thread_url = self._thread_for(ev, threads)
                     event_link = _event_url(guild.id, ev.id)
-                    await self._fire_reminder(ev, channel, event_link, thread_url)
+                    await self._post_reminder(ev, channel, event_link, thread_url)
                     sent[key] = True
+                    dm_queue[str(ev.id)] = []
+                    to_dm.append(ev)
                     changed = True
                 except Exception:
                     LOG.exception("Reminder handling failed for event %s", getattr(ev, "id", "?"))
@@ -581,14 +953,29 @@ class EventsCog(commands.Cog):
                     del threads[eid]
                     changed = True
 
+            for eid in list(dm_queue.keys()):
+                if eid not in live_ids:
+                    del dm_queue[eid]
+                    changed = True
+
             if changed:
                 self._save_state(state)
+
+        # Outside the lock: DMs are slow, and /event shouldn't have to wait.
+        for ev in to_dm:
+            try:
+                await self._dm_subscribers(
+                    ev, _event_url(guild.id, ev.id), self._thread_for(ev, threads),
+                    dm_queue.get(str(ev.id), []),
+                )
+            except Exception:
+                LOG.exception("Reminder DMs failed for event %s", ev.id)
 
     @reminder_loop.before_loop
     async def _before_reminder_loop(self) -> None:
         await self.bot.wait_until_ready()
 
-    async def _fire_reminder(
+    async def _post_reminder(
         self,
         ev: discord.ScheduledEvent,
         channel: discord.abc.Messageable,
@@ -602,17 +989,38 @@ class EventsCog(commands.Cog):
         except discord.HTTPException:
             LOG.exception("Failed to post public reminder for event %s", ev.id)
 
-        # DM each subscriber (people who clicked Interested). Restart-safe: the list
-        # lives on Discord. Skip silently if their DMs are closed.
+    async def _dm_subscribers(
+        self, ev: discord.ScheduledEvent, event_link: str, thread_url: Optional[str], done: list
+    ) -> None:
+        """DM everyone who clicked Interested, skipping anyone already told.
+
+        Each name is written down as it goes, so a restart halfway carries on
+        from there instead of messaging everybody a second time.
+        """
+        eid = str(ev.id)
         dm = _format_reminder(DM_REMINDER, ev.name, event_link, thread_url)
         try:
             async for user in ev.users():
+                if user.id in done:
+                    continue
+                done.append(user.id)
+                await self._save_dms(eid, done)
                 try:
                     await user.send(dm)
                 except discord.HTTPException:
                     pass  # DMs off, blocked, or a bot — not our problem
         except discord.HTTPException:
             LOG.exception("Failed to enumerate subscribers for event %s", ev.id)
+        await self._save_dms(eid, None)
+
+    async def _save_dms(self, eid: str, done: Optional[list]) -> None:
+        async with self._state_lock:
+            state = self._load_state()
+            if done is None:
+                state["dms"].pop(eid, None)
+            else:
+                state["dms"][eid] = list(done)
+            self._save_state(state)
 
     @staticmethod
     def _thread_for(ev: discord.ScheduledEvent, threads: Dict[str, str]) -> Optional[str]:
@@ -628,10 +1036,11 @@ class EventsCog(commands.Cog):
     def _load_state(self) -> Dict[str, dict]:
         raw = storage.load_json(STATE_PATH, default=None)
         if not isinstance(raw, dict):
-            return {"sent": {}, "threads": {}}
+            return {"sent": {}, "threads": {}, "dms": {}}
         return {
             "sent": dict(raw.get("sent", {})),
             "threads": dict(raw.get("threads", {})),
+            "dms": dict(raw.get("dms", {})),
         }
 
     def _save_state(self, state: Dict[str, dict]) -> None:

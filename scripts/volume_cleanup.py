@@ -62,6 +62,12 @@ PROTECTED = frozenset({
     "morning_news_state.json",
     "avatar_state.json",
     "onboarding_config.json",
+    "admin_panel.json",
+    "custom_avatars.json",
+    "lines.json",
+    "mod_history.json",
+    "pet_nudge.json",
+    "status_optout.json",
 })
 
 # A file being written right now must never be a candidate. Comfortably longer

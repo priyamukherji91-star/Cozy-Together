@@ -27,8 +27,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image
 
+from common import images
 from petcare import storage
 from petcare.storage import PetError, prepare_image  # re-exported for callers
 
@@ -48,18 +49,6 @@ ALBUM_DIR = PETS_IMAGE_DIR / "album"
 MAX_PETS_PER_OWNER = 6
 MAX_NAME_LENGTH = 24
 IMAGE_SIZE = storage.IMAGE_SIZE
-
-# The photo grid a multi-pet feed posts — see `render_grid`. Five across, so a
-# whole day's allowance spent at once is two readable rows rather than one long
-# strip nobody can make out on a phone.
-FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
-GRID_COLUMNS = 5
-GRID_GAP = 14
-GRID_CORNER_RADIUS = 20
-GRID_FONT_SIZE = 32
-GRID_LABEL_INSET = 12
-GRID_SCRIM_SHARE = 0.30      # how much of the tile the name sits over
-GRID_SCRIM_ALPHA = 205
 
 # Only a decode guard, not a quality one. The photo is cropped square and
 # downscaled to IMAGE_SIZE immediately — around 60 KB on disk — so nothing here
@@ -178,6 +167,8 @@ def _load() -> dict[str, dict[str, Any]]:
         text = json.dumps(data)
     except (TypeError, ValueError):
         text = ""               # unserialisable: skip the cache, keep working
+    if storage.is_unreadable(PETS_PATH):
+        text = ""               # that was the default, not the pets
     with _CACHE_LOCK:
         _cache_key, _cache_text = stamp, text
 
@@ -251,121 +242,6 @@ def image_bytes(pet: Pet) -> bytes | None:
     except Exception:
         LOG.exception("Could not read pet image %s", pet.path)
     return None
-
-
-def render_grid(pets: list[Pet]) -> bytes | None:
-    """Several pets' photos drawn into one picture, names burnt onto them.
-
-    A Discord embed carries one image, so a feed covering several pets can only
-    show several faces by pasting them together. The photos are already square
-    and IMAGE_SIZE wide on disk, so this is a paste rather than a resize.
-
-    The name goes *on* the photo behind a dark scrim rather than underneath it
-    on a background. The picture sits on Discord's embed, which is near-white
-    for some members and near-black for others, so any background or text
-    colour chosen here would be wrong for half the server. White on a scrim
-    reads on both, and the surround stays transparent.
-
-    A pet whose photo has gone missing is skipped and the grid closes up around
-    it. Returns None when that leaves nothing to draw.
-    """
-    tiles: list[tuple[Image.Image, str]] = []
-    for pet in pets:
-        raw = image_bytes(pet)
-        if raw is None:
-            continue
-        try:
-            img = Image.open(io.BytesIO(raw))
-            img.load()
-            img = img.convert("RGBA")
-        except Exception:
-            LOG.warning("Could not decode %s for the grid", pet.path, exc_info=True)
-            continue
-        if img.size != (IMAGE_SIZE, IMAGE_SIZE):
-            img = img.resize((IMAGE_SIZE, IMAGE_SIZE), Image.LANCZOS)
-        tiles.append((img, pet.name))
-
-    if not tiles:
-        return None
-
-    cols = min(GRID_COLUMNS, len(tiles))
-    rows = (len(tiles) + cols - 1) // cols
-    width = cols * IMAGE_SIZE + (cols + 1) * GRID_GAP
-    height = rows * IMAGE_SIZE + (rows + 1) * GRID_GAP
-
-    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    font = _grid_font()
-
-    for index, (img, name) in enumerate(tiles):
-        # Label first, round second: compositing the scrim over an already
-        # rounded tile would fill the bottom corners back in.
-        _label_tile(img, name, font)
-        tile = _round_corners(img)
-        row, col = divmod(index, cols)
-        canvas.paste(
-            tile,
-            (GRID_GAP + col * (IMAGE_SIZE + GRID_GAP),
-             GRID_GAP + row * (IMAGE_SIZE + GRID_GAP)),
-            tile,
-        )
-
-    buf = io.BytesIO()
-    canvas.save(buf, format="PNG", optimize=True)
-    return buf.getvalue()
-
-
-def _grid_font() -> Any:
-    try:
-        return ImageFont.truetype(str(FONT_DIR / "NotoSans-Bold.ttf"), GRID_FONT_SIZE)
-    except Exception:
-        LOG.warning("Grid font missing; falling back to Pillow's default", exc_info=True)
-        return ImageFont.load_default()
-
-
-def _fit(text: str, font: Any, draw: "ImageDraw.ImageDraw", room: int) -> str:
-    """Trim a name until it fits the tile, rather than letting it run off it."""
-    if draw.textlength(text, font=font) <= room:
-        return text
-    while text and draw.textlength(text + "…", font=font) > room:
-        text = text[:-1]
-    return (text + "…") if text else ""
-
-
-def _label_tile(tile: Image.Image, name: str, font: Any) -> None:
-    """Darken the bottom of the photo and write the pet's name across it."""
-    width, height = tile.size
-    band = int(height * GRID_SCRIM_SHARE)
-
-    # A one-pixel column resized to width is an exact horizontal gradient and
-    # costs nothing next to walking every pixel.
-    column = Image.new("L", (1, band))
-    for y in range(band):
-        column.putpixel((0, y), int(GRID_SCRIM_ALPHA * (y / max(1, band - 1)) ** 1.6))
-    scrim = Image.new("RGBA", (width, band), (0, 0, 0, 255))
-    scrim.putalpha(column.resize((width, band), Image.BILINEAR))
-    tile.alpha_composite(scrim, (0, height - band))
-
-    draw = ImageDraw.Draw(tile)
-    label = _fit(" ".join(name.split()), font, draw, width - 2 * GRID_LABEL_INSET)
-    if not label:
-        return
-    text_width = draw.textlength(label, font=font)
-    draw.text(
-        ((width - text_width) / 2, height - band + (band - GRID_FONT_SIZE) / 2 - 2),
-        label,
-        font=font,
-        fill=(255, 255, 255, 255),
-    )
-
-
-def _round_corners(img: Image.Image, radius: int = GRID_CORNER_RADIUS) -> Image.Image:
-    mask = Image.new("L", img.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle(
-        (0, 0, img.size[0] - 1, img.size[1] - 1), radius=radius, fill=255
-    )
-    out = img.copy()
-    out.putalpha(mask)
-    return out
 
 
 # ──────────────────────────────────────────────────────────────
@@ -488,16 +364,19 @@ def _write_face(pet: Pet, raw_image: bytes) -> None:
 def prepare_album_image(raw: bytes) -> bytes:
     """Upright, shrunk to `ALBUM_EDGE`, re-encoded as JPEG. Never cropped.
 
-    `exif_transpose` first: a phone stores most photos sideways with a tag
-    saying which way is up, and re-encoding drops the tag, so a photo that is
-    not turned here comes out lying on its side.
+    Turned upright by `images.open_upright`, like the face.
     """
     if len(raw) > MAX_UPLOAD_BYTES:
         raise PetError(TOO_BIG)
+    with images.DECODE_LOCK:
+        return _prepare_album(raw)
+
+
+def _prepare_album(raw: bytes) -> bytes:
     try:
-        img = Image.open(io.BytesIO(raw))
-        img.load()
-        img = ImageOps.exif_transpose(img)
+        img = images.open_upright(raw, ALBUM_EDGE)
+    except images.ImageTooLarge as exc:
+        raise PetError(storage.TOO_MANY_PIXELS) from exc
     except Exception as exc:
         raise PetError("I couldn't read that image. PNG or JPEG, please.") from exc
 

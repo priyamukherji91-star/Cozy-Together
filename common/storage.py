@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any, Union
 
@@ -35,6 +36,16 @@ PathLike = Union[str, Path]
 # `/app/data` is the mount path the service is configured with today.
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 
+# Files that exist but could not be read. The caller was handed its default
+# instead, so saving what it has now would replace the real data with almost
+# nothing: `save_json` refuses until the file has been read properly.
+_unreadable: set[str] = set()
+_READ_TRIES = 3
+
+
+def is_unreadable(path: PathLike) -> bool:
+    return str(path) in _unreadable
+
 
 def load_json(path: PathLike, default: Any = None) -> Any:
     """Read JSON from `path`, returning `default` if it's missing or unreadable.
@@ -44,17 +55,29 @@ def load_json(path: PathLike, default: Any = None) -> Any:
     copy of the damaged data and take any chance of hand-recovery with it.
     """
     p = Path(path)
-    try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return default
-    except json.JSONDecodeError:
-        LOG.exception("Corrupt JSON in %s — falling back to default", p)
-        _quarantine(p)
-        return default
-    except Exception:
-        LOG.exception("Failed reading %s — falling back to default", p)
-        return default
+    for attempt in range(1, _READ_TRIES + 1):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            _unreadable.discard(str(p))
+            return default
+        except ValueError:      # bad JSON, or bytes that aren't UTF-8
+            LOG.exception("Corrupt JSON in %s — falling back to default", p)
+            if _quarantine(p):
+                _unreadable.discard(str(p))
+            else:
+                _unreadable.add(str(p))
+            return default
+        except Exception:
+            if attempt < _READ_TRIES:
+                time.sleep(0.05)
+                continue
+            LOG.exception("Failed reading %s — using the default, and not saving over it", p)
+            _unreadable.add(str(p))
+            return default
+        _unreadable.discard(str(p))
+        return data
+    return default
 
 
 def save_json(path: PathLike, data: Any) -> bool:
@@ -64,6 +87,9 @@ def save_json(path: PathLike, data: Any) -> bool:
     rather than take the bot down with it. Failures are logged.
     """
     p = Path(path)
+    if is_unreadable(p):
+        LOG.error("Not saving %s: it couldn't be read, so this would wipe it", p)
+        return False
     tmp = p.with_suffix(p.suffix + ".tmp")
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -86,10 +112,15 @@ def save_json(path: PathLike, data: Any) -> bool:
         return False
 
 
-def _quarantine(p: Path) -> None:
+def _quarantine(p: Path) -> bool:
     """Move an unparseable file aside so it isn't silently overwritten."""
+    aside = p.with_suffix(p.suffix + ".corrupt")
+    if aside.exists():          # keep the earlier one too
+        aside = p.with_suffix(f"{p.suffix}.{int(time.time())}.corrupt")
     try:
-        p.replace(p.with_suffix(p.suffix + ".corrupt"))
-        LOG.warning("Preserved unreadable %s as %s.corrupt", p, p.name)
+        p.replace(aside)
+        LOG.warning("Preserved unreadable %s as %s", p, aside.name)
+        return True
     except Exception:
         LOG.exception("Could not quarantine %s", p)
+        return False

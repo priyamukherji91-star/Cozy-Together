@@ -29,8 +29,8 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from PIL import Image
 
-from cogs.admin_panel import PANEL_CHANNEL_ID
-from common import storage
+from common import ids, images, storage
+from common.ids import PANEL_CHANNEL_ID
 
 log = logging.getLogger("cozy.seasonal_avatar")
 
@@ -42,7 +42,7 @@ TIMEZONE = ZoneInfo("Europe/Brussels")
 CHECK_MINUTES = 60
 
 # Avatar commands only work in these channels.
-CONTROL_CHANNEL_ID = 1429796227192459264
+CONTROL_CHANNEL_ID = ids.ADMIN_COMMAND_CHANNEL_ID
 # The staff panel's button for this runs wherever the panel is posted, and an
 # interaction can't be moved to another channel, so that channel counts too.
 # Imported rather than copied: a second literal would silently disagree the
@@ -340,6 +340,8 @@ def add_custom(key: str, raw_image: bytes, start: date, end: date, added_by: int
 
     try:
         payload = _encode_bytes(raw_image)
+    except images.ImageTooLarge as exc:
+        raise AvatarError("That picture's dimensions are too large. Try a smaller version.") from exc
     except Exception as exc:
         raise AvatarError("I could not read that as an image.") from exc
 
@@ -386,7 +388,7 @@ def remove_custom(key: str) -> bool:
 # ──────────────────────────────────────────────────────────────
 def _encode_bytes(raw: bytes) -> bytes:
     """The same treatment, for an image that arrived over Discord."""
-    return _encode_image(io.BytesIO(raw))
+    return _encode_image(raw)
 
 
 def _encode_avatar(path: Path) -> bytes:
@@ -395,7 +397,8 @@ def _encode_avatar(path: Path) -> bytes:
 
 
 def _encode_image(source) -> bytes:
-    with Image.open(source) as im:
+    with images.DECODE_LOCK:
+        im = images.open_upright(source, MAX_EDGE)
         im.thumbnail((MAX_EDGE, MAX_EDGE), Image.LANCZOS)
         has_alpha = im.mode in ("RGBA", "LA", "P")
 
@@ -654,7 +657,10 @@ class SeasonalAvatar(commands.Cog):
     async def _added_note(self, key: str, first, last) -> str:
         """Confirm, and say whether it is up now or waiting its turn."""
         today = datetime.now(TIMEZONE).date()
-        if first <= today <= last:
+        pin = self._read_state().get("override")
+        if pin and pin != key:
+            live = f" `{pin}` is pinned, so it waits until `/avatar_set auto`."
+        elif first <= today <= last:
             _, changed, detail = await self._apply(force=True)
             live = " It is up now." if changed else f" ({detail})"
         else:

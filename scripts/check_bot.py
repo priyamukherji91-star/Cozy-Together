@@ -1,0 +1,554 @@
+"""Load the whole bot without connecting, and exercise the parts that broke before.
+
+Importing a cog says nothing about a name that is only looked up when a command
+runs, so this scans every function for names that don't exist, then runs the
+risky paths against stand-ins and a scratch data directory.
+
+    python scripts/check_bot.py
+"""
+import asyncio
+import builtins
+import dis
+import io
+import json
+import logging
+import os
+import pathlib
+import sys
+import tempfile
+import traceback
+import types
+import zipfile
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace as NS
+from unittest import mock
+
+SCRATCH = pathlib.Path(tempfile.mkdtemp(prefix="check-bot-"))
+os.environ["DATA_DIR"] = str(SCRATCH)
+os.environ.setdefault("OPENAI_API_KEY", "not-a-key")
+os.environ["MESSAGE_CONTENT_INTENT"] = "true"      # as in production
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.stdout.reconfigure(encoding="utf-8")
+
+import discord  # noqa: E402
+from discord import app_commands  # noqa: E402
+from PIL import Image  # noqa: E402
+
+import bot as entry  # noqa: E402
+from common import ids, images, lines, mod_history, storage  # noqa: E402
+
+fails = []
+
+
+def check(name, ok, detail=""):
+    print(("ok   " if ok else "FAIL ") + name + ("" if ok else f"  {detail}"))
+    if not ok:
+        fails.append(name)
+
+
+# ── stand-ins ────────────────────────────────────────────────────────────────
+
+class Role:
+    def __init__(self, rid, position=1):
+        self.id, self.position, self.name, self.mention = rid, position, str(rid), f"<@&{rid}>"
+
+    def __ge__(self, other):
+        return self.position >= other.position
+
+    def __gt__(self, other):
+        return self.position > other.position
+
+    def __le__(self, other):
+        return self.position <= other.position
+
+    def __lt__(self, other):
+        return self.position < other.position
+
+
+def member(uid, *roles, rank=1, admin=False):
+    m = mock.MagicMock(spec=discord.Member)
+    m.id, m.display_name, m.mention, m.bot = uid, f"user{uid}", f"<@{uid}>", False
+    m.roles = [Role(r) for r in roles]
+    m.top_role = Role(0, rank)
+    m.guild_permissions = discord.Permissions.all() if admin else discord.Permissions.none()
+    m.guild = NS(id=ids.GUILD_ID, name="Test", owner_id=999, me=None)
+    m.__str__ = lambda self: f"user{uid}"
+    for name in ("add_roles", "remove_roles", "send", "timeout"):
+        setattr(m, name, mock.AsyncMock())
+    return m
+
+
+class Inter:
+    def __init__(self, user, guild=None, channel_id=ids.ADMIN_COMMAND_CHANNEL_ID):
+        self.user, self.guild, self.said, self.answered = user, guild or user.guild, [], False
+        self.channel = NS(id=channel_id)
+        self.channel_id = channel_id
+        self.command = None
+        self.response = NS(
+            send_message=self._answer, defer=self._answer, edit_message=self._answer,
+            send_modal=self._answer, is_done=lambda: self.answered,
+        )
+        self.followup = NS(send=self._say)
+        self.edit_original_response = self._say
+
+    async def _answer(self, *a, **k):
+        assert not self.answered, "answered twice"
+        self.answered = True
+        await self._say(*a, **k)
+
+    async def _say(self, *a, **k):
+        self.said.append((a, k))
+        for f in [k.get("file"), *(k.get("files") or [])]:
+            if f:
+                k.setdefault("raw", []).append(f.fp.read())
+
+    @property
+    def text(self):
+        return " | ".join(str(a[0]) if a else str(k.get("content") or "") for a, k in self.said)
+
+
+def forbidden():
+    return discord.Forbidden(NS(status=403, reason="no"), "no")
+
+
+# ── checks ───────────────────────────────────────────────────────────────────
+
+def undefined_names():
+    missing = set()
+
+    def walk(code, scope, where):
+        for op in dis.get_instructions(code):
+            if op.opname == "LOAD_GLOBAL" and op.argval not in scope and not hasattr(builtins, op.argval):
+                missing.add(f"{where}:{code.co_name} -> {op.argval}")
+        for const in code.co_consts:
+            if isinstance(const, types.CodeType):
+                walk(const, scope, where)
+
+    root = pathlib.Path(entry.__file__).parent
+    for name, module in list(sys.modules.items()):
+        path = getattr(module, "__file__", None)
+        if name.split(".")[0] in ("bot", "cogs", "common", "petcare") and path and root in pathlib.Path(path).parents:
+            walk(compile(pathlib.Path(path).read_text(encoding="utf-8"), path, "exec"), vars(module), name)
+    check("no undefined names", not missing, sorted(missing))
+
+
+def storage_checks():
+    p = SCRATCH / "t.json"
+    storage.save_json(p, {"a": 1})
+    with mock.patch.object(pathlib.Path, "read_text", side_effect=OSError("disk")):
+        got = storage.load_json(p, default={})
+    check("unreadable file gives the default", got == {})
+    check("and is not saved over", storage.save_json(p, {"b": 2}) is False and json.loads(p.read_text()) == {"a": 1})
+    check("until it reads again", storage.load_json(p) == {"a": 1} and storage.save_json(p, {"c": 3}))
+    p.write_bytes(b"\xff\xfe{")
+    check("bad bytes are set aside", storage.load_json(p, default={}) == {} and (SCRATCH / "t.json.corrupt").exists())
+    p.write_text("{")
+    storage.load_json(p)
+    check("a second bad file keeps the first", len(list(SCRATCH.glob("t.json*.corrupt"))) == 2)
+    check("a fresh file saves", storage.save_json(p, {}))
+
+
+def picture(size, fmt="PNG", exif=None, left=(255, 0, 0), right=(0, 0, 255)):
+    im = Image.new("RGB", size, left)
+    im.paste(right, (size[0] // 2, 0, size[0], size[1]))
+    buf = io.BytesIO()
+    im.save(buf, fmt, **({"exif": exif} if exif else {}))
+    return buf.getvalue()
+
+
+def image_checks():
+    from cogs import seasonal_avatar
+    from petcare import pet_registry
+    from petcare import storage as pet_images
+
+    exif = Image.Exif()
+    exif[274] = 6       # stored sideways: left becomes top
+    raw = picture((400, 400), "JPEG", exif)
+    big = io.BytesIO()
+    Image.new("1", (13000, 13000)).save(big, "PNG")
+    for name, fn, error in (
+        ("pet face", pet_images.prepare_image, pet_images.PetError),
+        ("album", pet_registry.prepare_album_image, pet_registry.PetError),
+        ("avatar", seasonal_avatar._encode_bytes, images.ImageTooLarge),
+    ):
+        im = Image.open(io.BytesIO(fn(raw))).convert("RGB")
+        w, h = im.size
+        top, bottom = im.getpixel((w // 2, h // 5)), im.getpixel((w // 2, h * 4 // 5))
+        check(f"{name} comes out upright", top[0] > 200 and bottom[2] > 200, (top, bottom))
+        try:
+            fn(big.getvalue())
+            check(f"{name} refuses a huge image", False)
+        except error:
+            check(f"{name} refuses a huge image", True)
+        fn(picture((4000, 3000), "JPEG"))
+        fn(picture((3000, 3000)))
+    for path in (pathlib.Path(entry.__file__).parent / "assets" / "avatars").iterdir():
+        seasonal_avatar._encode_avatar(path)
+    check("every bundled avatar encodes", True)
+
+
+def lines_checks():
+    for bad in ("{", "{}", "{user.x}", "{user!r}", "}"):
+        try:
+            lines.check("moderation.timeout", bad + " hello {user} {duration}")
+            check(f"line {bad!r} refused", False)
+        except lines.LineError:
+            check(f"line {bad!r} refused", True)
+    with mock.patch.object(lines, "pick", return_value="broken {"):
+        check("a broken saved line falls back", "<@1>" in lines.render("moderation.timeout", user="<@1>", duration="5m"))
+
+
+async def xfix_checks():
+    from cogs import x_fix
+    cog = entry.bot.get_cog("XFixCog")
+    for text, gone in (
+        ("I hate private parties", False), ("an error occurred in my life", False), ("nice cat", False),
+        ("Post not found", True), ("This tweet is unavailable", True), ("Error", True),
+        ("Sorry, that post doesn't exist", True), ("This account is private.", True),
+    ):
+        page = f'<meta property="og:title" content="{text}">'.encode()
+        check(f"x_fix {'rejects' if gone else 'keeps'} {text!r}", bool(x_fix.OG_MISSING_RE.search(page)) is gone)
+    check("x_fix spots a mirror link", x_fix._has_skip_domain("https://" + next(iter(x_fix.SKIP_DOMAINS)) + "/a"))
+
+    sent = mock.AsyncMock()
+    user = member(5)
+    msg = mock.MagicMock(spec=discord.Message)
+    msg.guild, msg.author, msg.content, msg.webhook_id = user.guild, user, "look https://x.com/a/status/12345", None
+    msg.attachments, msg.embeds, msg.reference, msg.stickers = [], [], None, []
+    msg.channel = mock.MagicMock(spec=discord.TextChannel)
+    msg.channel.id = next(iter(x_fix.ALLOWED_CHANNEL_IDS))
+    msg.id = 123
+    msg.channel.permissions_for.return_value = discord.Permissions.all()
+    msg.channel.send = msg.reply = sent
+    msg.edit = msg.delete = mock.AsyncMock()
+    hook = mock.MagicMock()
+    hook.send = sent
+    with mock.patch.object(x_fix, "_probe_embeddable", mock.AsyncMock(return_value=True)), \
+            mock.patch.object(x_fix, "_get_or_create_webhook", mock.AsyncMock(return_value=hook)), \
+            mock.patch.object(cog, "_history_has_same_fp", mock.AsyncMock(return_value=False)), \
+            mock.patch.object(cog, "_session", return_value=None):
+        await cog.fix_x_links(msg)
+    said = " ".join(str(c) for c in sent.call_args_list)
+    check("x_fix reposts a link", "status/12345" in said and any(h in said for h in x_fix.MIRROR_HOSTS), said)
+
+
+async def mod_checks():
+    from cogs import mittens_wallofshame as wall
+    cog = entry.bot.get_cog("MittensModeration")
+    logged = mock.AsyncMock()
+    mod = member(1, ids.GHOUL_ROLE_ID, ids.COZY_GREMLINS_ROLE_ID, rank=5)
+    plain, target = member(2, ids.COZY_GREMLINS_ROLE_ID), member(3, ids.COZY_GREMLINS_ROLE_ID)
+    check("Ghoul who is also a Gremlin may moderate", await cog.interaction_check(Inter(mod)))
+    check("a Gremlin alone may not", not await cog.interaction_check(Inter(plain)))
+    with mock.patch.object(entry.bot.get_cog("ModLogs"), "_send_log", logged):
+        i = Inter(mod)
+        await cog.warn.callback(cog, i, target, "spam")
+        check("warn saves and DMs", "#1" in i.text and target.send.await_count == 1, i.text)
+        target.send.side_effect = forbidden()
+        i = Inter(mod)
+        await cog.warn.callback(cog, i, target, "again")
+        check("warn says when DMs are closed", "don't know yet" in i.text and "makes 2" in i.text, i.text)
+        i = Inter(mod)
+        await cog.warn.callback(cog, i, member(4, rank=9), "no")
+        check("warn won't go upwards", "isn't below" in i.text)
+        i = Inter(mod)
+        await cog.history.callback(cog, i, target)
+        embed = i.said[0][1]["embed"]
+        check("history lists them, privately", "spam" in embed.description and i.said[0][1]["ephemeral"])
+        i = Inter(mod)
+        await cog.warning_remove.callback(cog, i, target, 1)
+        left = [r["id"] for r in mod_history.entries(ids.GUILD_ID, 3)]
+        check("warning_remove takes back one", left == [2], left)
+        check("each is in the mod log with the mod", logged.await_count == 3 and "<@1>" in str(logged.call_args_list))
+        with mock.patch.object(storage, "save_json", return_value=False):
+            i = Inter(mod)
+            await cog.warn.callback(cog, i, target, "lost")
+        check("a warning that can't be saved is not given", "no warning was given" in i.text)
+
+    channel = mock.MagicMock(spec=discord.TextChannel)
+    channel.permissions_for.return_value = discord.Permissions.none()
+    check("shame refuses a channel you can't read", not wall.can_read(plain, channel))
+    channel.permissions_for.return_value = discord.Permissions(view_channel=True, read_message_history=True)
+    check("shame allows one you can", wall.can_read(plain, channel))
+
+    logs = entry.bot.get_cog("ModLogs")
+    act = discord.AuditLogAction.member_role_update
+    guild = NS(id=ids.GUILD_ID, me=NS(guild_permissions=discord.Permissions.all()))
+    logs._audit.append(NS(action=act, created_at=discord.utils.utcnow(), target=NS(id=3), extra=None, user_id=1))
+    check("mod log names who changed a role", "<@1>" in logs._actor(await logs._recent_entry(guild, {act}, 3)))
+
+
+async def birthday_checks():
+    from cogs import birthday as B
+    cog = entry.bot.get_cog("BirthdayCog")
+    cog.store.set_birthday(member(1), "29", "02")
+    cog.store.set_birthday(member(2), "28", "02")
+    at = lambda y, d: datetime(y, 2, d, 9, 1, tzinfo=B.BIRTHDAY_TZ)  # noqa: E731
+    count = lambda y, d: len(cog.store.entries_for_today(at(y, d)))  # noqa: E731
+    check("29 Feb shares the 28th in 2027", count(2027, 28) == 2)
+    check("and keeps the 29th in 2028", (count(2028, 28), count(2028, 29)) == (1, 1))
+
+    channel = mock.MagicMock(spec=discord.TextChannel)
+    channel.send = mock.AsyncMock(side_effect=[forbidden(), None, None])
+    guild = mock.MagicMock()
+    guild.get_channel.return_value = channel
+    with mock.patch.object(entry.bot, "get_guild", return_value=guild), \
+            mock.patch.object(cog, "_resolve_member", mock.AsyncMock(return_value=None)), \
+            mock.patch.object(B, "datetime", mock.MagicMock(now=lambda tz=None: at(2027, 28))):
+        for _ in range(3):
+            await cog.birthday_loop.coro(cog)
+    check("a failed birthday is retried once, nobody twice", channel.send.await_count == 3, channel.send.await_count)
+
+    i = Inter(member(2), channel_id=B.BOT_COMMAND_CHANNEL_ID)
+    await cog.birthday_forget.callback(cog, i)
+    check("a member can remove their own", "Forgotten" in i.text and count(2027, 28) == 1, i.text)
+    i = Inter(member(2), channel_id=B.BOT_COMMAND_CHANNEL_ID)
+    await cog.birthday_forget.callback(cog, i)
+    check("and nobody else's", "weren't" in i.text and count(2027, 28) == 1, i.text)
+
+
+async def event_checks():
+    from cogs import events as E
+    cog = entry.bot.get_cog("EventsCog")
+    uk = E._tz(E.UK_TZ_NAME)
+    start = datetime(2030, 3, 27, 19, 30, tzinfo=uk).astimezone(timezone.utc)
+    later = E._weeks_later(start, 1)
+    check("repeats keep UK time over a clock change",
+          later.astimezone(uk).strftime("%d %H:%M") == "03 19:30" and later - start == timedelta(days=7, hours=-1))
+    for h, m in ((0, 0), (0, 5), (12, 0), (19, 30)):
+        when = datetime(2030, 5, 5, h, m, tzinfo=uk)
+        check(f"edit form time {h}:{m:02d} reads back",
+              E._parse_start_utc("2030-05-05", E._time_text(when)) == when)
+
+    thread = mock.MagicMock(spec=discord.Thread)
+    thread.id, thread.name = 77, "Raid"
+    thread.send = mock.AsyncMock()
+    thread.edit = mock.AsyncMock()
+    url = f"https://discord.com/channels/{ids.GUILD_ID}/77"
+    general = mock.MagicMock(spec=discord.TextChannel)
+    general.send = mock.AsyncMock()
+
+    def make(eid=50):
+        ev = mock.MagicMock()
+        ev.id, ev.name, ev.start_time, ev.end_time = eid, "Raid", start, start + timedelta(hours=2)
+        ev.description, ev.status = E._with_thread_link("Bring snacks", url), discord.EventStatus.scheduled
+        ev.entity_type, ev.location, ev.cover_image = discord.EntityType.external, "Eorzea", None
+        ev.edit, ev.cancel = mock.AsyncMock(), mock.AsyncMock()
+        return ev
+
+    ev = make()
+    guild = mock.MagicMock()
+    guild.id, guild.scheduled_events = ids.GUILD_ID, [ev]
+    guild.get_scheduled_event.return_value = ev
+    guild.fetch_scheduled_event = mock.AsyncMock(return_value=ev)
+    guild.get_thread.return_value = thread
+    guild.get_channel.return_value = general
+    made = iter(range(60, 70))
+    guild.create_scheduled_event = mock.AsyncMock(side_effect=lambda **k: NS(id=next(made)))
+    cog._save_state({"sent": {"50:" + E.REMINDER_OFFSET_KEY: True}, "threads": {"50": url}, "dms": {}})
+    host, plain = member(1, ids.EVENT_MANAGER_ROLE_ID), member(2, ids.COZY_GREMLINS_ROLE_ID)
+
+    for cmd, extra in ((cog.event_edit, ()), (cog.event_cancel, ()),
+                       (cog.event_repeat, (app_commands.Choice(name="w", value=1), 2))):
+        i = Inter(plain, guild)
+        await cmd.callback(cog, i, "50", *extra)
+        check(f"{cmd.name} refuses members", "paws" in i.text, i.text)
+        i = Inter(host, guild)
+        guild.fetch_scheduled_event.side_effect = discord.NotFound(NS(status=404, reason=""), "")
+        await cmd.callback(cog, i, "typed words", *extra)
+        guild.fetch_scheduled_event.side_effect = None
+        check(f"{cmd.name} survives nonsense", "can't find" in i.text, i.text)
+
+    choices = await cog._event_choices(Inter(host, guild), "rai")
+    check("the picker lists events", [c.value for c in choices] == ["50"])
+
+    i = Inter(host, guild)
+    await cog.event_edit.callback(cog, i, "50")
+    modal = i.said[0][0][0]
+    modal.to_dict()
+    check("the edit form is filled in", modal.description.default == "Bring snacks" and modal.time.default == "7:30pm"
+          and modal.duration.default == "120")
+    for box in (modal.name, modal.date, modal.time, modal.description, modal.duration):
+        box._value = box.default
+    i = Inter(host, guild)
+    await cog._edit_event(i, modal)
+    sent = ev.edit.call_args.kwargs
+    check("an unchanged edit moves nothing", "start_time" not in sent and general.send.await_count == 0
+          and sent["description"] == ev.description, sent)
+    modal.time._value = "8:30pm"
+    i = Inter(host, guild)
+    await cog._edit_event(i, modal)
+    sent = ev.edit.call_args.kwargs
+    check("moving it keeps the length and says so", sent["start_time"] == start + timedelta(hours=1)
+          and sent["end_time"] - sent["start_time"] == timedelta(hours=2)
+          and general.send.await_count == 1 and thread.send.await_count == 1, i.text)
+    check("and the reminder is armed again", not cog._load_state()["sent"])
+
+    i = Inter(host, guild)
+    await cog.event_repeat.callback(cog, i, "50", app_commands.Choice(name="w", value=2), 3)
+    starts = [c.kwargs["start_time"].astimezone(uk).strftime("%d %b %H:%M") for c in guild.create_scheduled_event.call_args_list]
+    check("repeat makes the copies", starts == ["10 Apr 19:30", "24 Apr 19:30", "08 May 19:30"], starts)
+    check("which share the thread", list(cog._load_state()["threads"].values()).count(url) == 4)
+
+    i = Inter(host, guild)
+    await cog.event_cancel.callback(cog, i, "50")
+    check("cancel asks first", ev.cancel.await_count == 0 and i.said[0][1]["view"] is not None)
+    await cog._cancel_event(Inter(host, guild), 50)
+    check("then cancels and says so", ev.cancel.await_count == 1 and "cancelled" in str(general.send.call_args))
+
+    # Reminders: post once, DM once each, and carry on after an interruption.
+    soon = make(90)
+    soon.start_time = datetime.now(timezone.utc) + E.REMINDER_OFFSET - timedelta(minutes=1)
+    soon.end_time = None
+    people = [member(n) for n in (1, 2, 3)]
+    people[1].send.side_effect = forbidden()
+
+    async def users():
+        for p in people:
+            yield p
+
+    soon.users = users
+    guild.fetch_scheduled_events = mock.AsyncMock(return_value=[soon])
+    general.send.reset_mock()
+    with mock.patch.object(entry.bot, "get_guild", return_value=guild):
+        await cog.reminder_loop.coro(cog)
+        await cog.reminder_loop.coro(cog)
+        check("one reminder, one DM each", general.send.await_count == 1
+              and [p.send.await_count for p in people] == [1, 1, 1])
+        state = cog._load_state()
+        state["dms"]["90"] = [1, 2]
+        cog._save_state(state)
+        await cog.reminder_loop.coro(cog)
+    check("an interrupted one resumes where it stopped", [p.send.await_count for p in people] == [1, 1, 2])
+    check("and is then finished", cog._load_state()["dms"] == {})
+
+
+async def role_checks():
+    from cogs import gatekeeper, onboarding
+    who, order = member(9), []
+    add, drop = Role(1), Role(2)
+    who.roles = [drop]
+    who.add_roles.side_effect = lambda *a, **k: order.append("add")
+    who.remove_roles.side_effect = lambda *a, **k: order.append("remove")
+    i = Inter(who)
+    await onboarding._change_roles(i, add=add, remove=(drop,), reason="r", done="Added")
+    check("role menu adds before removing", order == ["add", "remove"] and i.text.endswith("Added"), i.text)
+    who.add_roles.side_effect = forbidden()
+    who.remove_roles.reset_mock()
+    i = Inter(who)
+    await onboarding._change_roles(i, add=add, remove=(drop,), reason="r", done="Added")
+    check("role menu admits a failure", "couldn't" in i.text and who.remove_roles.await_count == 0, i.text)
+    src = pathlib.Path(gatekeeper.__file__).read_text(encoding="utf-8")
+    check("the gate adds before removing", src.index("member.add_roles(cozy") < src.index("member.remove_roles(fresh"))
+
+
+async def panel_checks():
+    from cogs import admin_panel as A
+    from cogs import pet_care as P
+
+    def every(sections):
+        for s in sections:
+            yield from s.actions
+            yield from every(s.subs)
+
+    boss, gone = member(1, ids.GHOUL_ROLE_ID), member(1)
+    screen = A.HomeScreen(A.Session(entry.bot.get_cog("AdminPanel"), boss))
+    check("panel lets staff press", await screen.interaction_check(Inter(boss)))
+    check("but not once the role is gone", not await screen.interaction_check(Inter(gone)))
+
+    count = 0
+    for action in every(A._sections()):
+        if not action.command:
+            continue
+        count += 1
+        cmd = A._find_command(entry.bot, action.command, None)
+        check(f"panel: /{action.command} exists", cmd is not None)
+        if action.modal and action.modal in A._MODALS:
+            A._MODALS[action.modal]("title", action, {}).to_dict()
+    check("panel has its commands", count > 10, count)
+
+    for name, cog, module in (("staff", entry.bot.get_cog("AdminPanel"), A), ("pet", entry.bot.get_cog("PetCare"), P)):
+        place = "_place" if name == "staff" else "_place_panel"
+        for results, want in (([None], 1), ([False, True], 2)):
+            cog._last_place = -1000.0
+            fake = mock.AsyncMock(side_effect=results + [True] * 5)
+            quick = {k: 0.0 for k in vars(module) if k in ("REPOST_DEBOUNCE", "MIN_PLACE_INTERVAL")}
+            with mock.patch.object(cog, place, fake), mock.patch.multiple(module, **quick), \
+                    mock.patch.object(cog, "_channel", mock.MagicMock(return_value=mock.MagicMock())), \
+                    mock.patch.object(cog, "_needs_moving", mock.AsyncMock(return_value=True), create=True):
+                cog._repost_wanted = True
+                try:
+                    await asyncio.wait_for(cog._repost_soon(), 3)
+                except asyncio.TimeoutError:
+                    pass
+            check(f"{name} panel tries {want}x after {results[0]}", fake.await_count == want, fake.await_count)
+
+
+async def backup_checks():
+    from cogs import backup as K
+    (SCRATCH / "pets").mkdir(exist_ok=True)
+    for n in range(3):
+        (SCRATCH / "pets" / f"{n}.bin").write_bytes(os.urandom(4000))
+    (SCRATCH / "a.json").write_text("{}")
+    for n in range(1, 21):
+        K.write_snapshot(f"2030-01-{n:02d}")
+    names = sorted(p.name for p in K.BACKUP_DIR.iterdir())
+    check("two weeks of snapshots are kept", len(names) == K.KEEP and names[-1] == "data-2030-01-20.zip", names)
+    cog = entry.bot.get_cog("Backup")
+    i = Inter(member(1, admin=True))
+    with mock.patch.object(K, "PART_BYTES", 10_000):
+        await cog.backup.callback(cog, i)
+    raws = [r for _, k in i.said for r in k.get("raw", [])]
+    inside = [n for r in raws for n in zipfile.ZipFile(io.BytesIO(r)).namelist()]
+    check("backup has everything once, in parts", len(raws) > 1 and {"a.json", "pets/0.bin", "pets/2.bin"} <= set(inside)
+          and len(inside) == len(set(inside)) and not any("backups" in n for n in inside), inside)
+    check("backup is only shown to the admin", all(k.get("ephemeral") for _, k in i.said))
+
+
+async def misc_checks():
+    from cogs import help as H
+    from cogs import onboarding, pet_care
+    check("help's channel ids match the cogs", (H.GET_ROLES_CHANNEL_ID, H.PET_CARE_CHANNEL_ID, H.PET_PHOTO_CHANNEL_ID)
+          == (onboarding.GET_ROLES_CHANNEL_ID, pet_care.PET_CARE_CHANNEL_ID, pet_care.PET_PHOTO_CHANNEL_ID))
+    i = Inter(member(2))
+    await entry.on_app_command_error(i, app_commands.CheckFailure())
+    check("a refused command answers", "paws" in i.text)
+    cog = entry.bot.get_cog("StatusSuggester")
+    from cogs import status_suggester as Q
+    for want in ([2], []):
+        await cog.status_optout.callback(cog, Inter(member(2)))
+        check(f"status opt-out toggles to {want}", storage.load_json(Q.OPTOUT_PATH) == want)
+
+
+async def main():
+    log = logging.getLogger("discord")
+    log.setLevel(logging.ERROR)
+    await entry.bot._async_setup_hook()     # what login does before loading cogs
+    # Background loops would wait for a login that never comes.
+    with mock.patch("discord.ext.tasks.Loop.start"), \
+            mock.patch.object(entry.bot, "wait_until_ready", mock.AsyncMock(side_effect=asyncio.CancelledError)):
+        await entry.load_all_cogs()
+        await asyncio.sleep(0)      # let each cog's start-up task reach that and stop
+    wanted = {f"cogs.{p.stem}" for p in (pathlib.Path(entry.__file__).parent / "cogs").glob("*.py") if p.name[0] != "_"}
+    check("every cog loads", wanted <= set(entry.bot.extensions), wanted - set(entry.bot.extensions))
+    commands_ = entry.bot.tree.get_commands()
+    for cmd in commands_:
+        cmd.to_dict(entry.bot.tree)
+    check("commands serialise", len(commands_) > 10)
+    print("     commands:", " ".join(sorted(c.name for c in commands_)))
+    for part in (undefined_names, storage_checks, image_checks, lines_checks, xfix_checks, mod_checks,
+                 birthday_checks, event_checks, role_checks, panel_checks, backup_checks, misc_checks):
+        try:
+            result = part()
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception:
+            traceback.print_exc()
+            check(part.__name__, False, "raised")
+    for name in list(entry.bot.extensions):
+        await entry.bot.unload_extension(name)
+
+
+asyncio.run(main())
+print(f"\n{len(fails)} failed" if fails else "\nall good")
+sys.exit(bool(fails))

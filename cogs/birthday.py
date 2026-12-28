@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import random
 import re
-from dataclasses import dataclass, asdict, fields
+from calendar import isleap
+from dataclasses import dataclass, asdict, field, fields
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Dict, Optional
@@ -14,16 +15,16 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from cogs.admin_panel import PANEL_CHANNEL_ID
-from cogs.member_cards import MEMBER_CARD_CHANNEL_ID as BOT_COMMAND_CHANNEL_ID
-from common import storage
+from common import ids, storage
+from common.ids import BOT_COMMANDS_CHANNEL_ID as BOT_COMMAND_CHANNEL_ID
+from common.ids import PANEL_CHANNEL_ID
 
 LOG = logging.getLogger(__name__)
 
 # ──────────────────────────────────────────────────────────────
 # CONFIG
 # ──────────────────────────────────────────────────────────────
-GUILD_ID = 1425974791516586045
+GUILD_ID = ids.GUILD_ID
 
 ANNOUNCEMENT_CHANNEL_ID = 1437582015925850239
 
@@ -32,10 +33,10 @@ ANNOUNCEMENT_CHANNEL_ID = 1437582015925850239
 # #bot-commands is where !register and !whoami live, and where /help sends
 # people. /birthday set now takes either, so the help text can't send anyone
 # somewhere the command refuses them.
-GENERAL_CHANNEL_ID = 1425974792745648252
+GENERAL_CHANNEL_ID = ids.GENERAL_CHANNEL_ID
 MEMBER_COMMAND_CHANNEL_IDS = frozenset({GENERAL_CHANNEL_ID, BOT_COMMAND_CHANNEL_ID})
 
-ADMIN_COMMAND_CHANNEL_ID = 1429796227192459264
+ADMIN_COMMAND_CHANNEL_ID = ids.ADMIN_COMMAND_CHANNEL_ID
 # The staff panel's button for this runs wherever the panel is posted, and an
 # interaction can't be moved to another channel, so that channel counts too.
 # Imported rather than copied: a second literal would silently disagree the
@@ -58,6 +59,8 @@ BDAY_WISHES = [
     "Happy birthday {user}. You are the main character today. Briefly. Do not get used to it.",
     "{user}, happy birthday. You are legally entitled to cake and questionable attention.",
 ]
+
+NOT_SAVED = "I couldn't save that, so nothing changed. Try again in a moment."
 
 DATE_RE = re.compile(r"^(?P<day>\d{1,2})/(?P<month>\d{1,2})$")
 
@@ -107,6 +110,10 @@ class BirthdayEntry:
 @dataclass
 class BirthdayState:
     last_announcement_date: Optional[str] = None
+    # Who has been wished happy birthday so far today, so one failed post can be
+    # retried without greeting everybody else twice.
+    greeted_date: Optional[str] = None
+    greeted_ids: list[int] = field(default_factory=list)
 
     @classmethod
     def load(cls) -> "BirthdayState":
@@ -145,14 +152,15 @@ class BirthdayStore:
 
         return entries
 
-    def save(self, entries: Dict[str, BirthdayEntry]) -> None:
+    def save(self, entries: Dict[str, BirthdayEntry]) -> bool:
         serialised = {
             str(entry.user_id): asdict(entry)
             for entry in sorted(entries.values(), key=lambda e: (e.month, e.day, e.name.lower()))
         }
-        storage.save_json(self.path, serialised)
+        return storage.save_json(self.path, serialised)
 
-    def set_birthday(self, member: discord.Member, day: str, month: str) -> BirthdayEntry:
+    def set_birthday(self, member: discord.Member, day: str, month: str) -> Optional[BirthdayEntry]:
+        """Returns the entry, or None if it couldn't be saved."""
         entries = self.load()
         entry = BirthdayEntry(
             user_id=member.id,
@@ -161,8 +169,7 @@ class BirthdayStore:
             month=month,
         )
         entries[str(member.id)] = entry
-        self.save(entries)
-        return entry
+        return entry if self.save(entries) else None
 
     def all_entries(self) -> list[BirthdayEntry]:
         return sorted(
@@ -170,20 +177,23 @@ class BirthdayStore:
             key=lambda e: (e.month, e.day, e.name.lower()),
         )
 
-    def remove_birthday(self, user_id: int) -> bool:
+    def remove_birthday(self, user_id: int) -> Optional[bool]:
+        """True if removed, False if there was nothing, None if it couldn't be saved."""
         entries = self.load()
         key = str(user_id)
         if key not in entries:
             return False
         del entries[key]
-        self.save(entries)
-        return True
+        return True if self.save(entries) else None
 
     def entries_for_today(self, now: Optional[datetime] = None) -> list[BirthdayEntry]:
         current = now or datetime.now(BIRTHDAY_TZ)
         day = f"{current.day:02d}"
         month = f"{current.month:02d}"
-        return [entry for entry in self.all_entries() if entry.day == day and entry.month == month]
+        dates = {(day, month)}
+        if (day, month) == ("28", "02") and not isleap(current.year):
+            dates.add(("29", "02"))     # no 29th this year, so they share the 28th
+        return [entry for entry in self.all_entries() if (entry.day, entry.month) in dates]
 
 
 class BirthdayCog(commands.Cog):
@@ -281,10 +291,29 @@ class BirthdayCog(commands.Cog):
             return await interaction.response.send_message(str(exc), ephemeral=True)
 
         entry = self.store.set_birthday(interaction.user, day, month)
+        if entry is None:
+            return await interaction.response.send_message(NOT_SAVED, ephemeral=True)
         await interaction.response.send_message(
             f"Saved. Mittens has written you down as: **{entry.display_line}** 🐾",
             ephemeral=True,
         )
+
+    @birthday.command(name="forget", description="Remove your own birthday.")
+    async def birthday_forget(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("Guild only.", ephemeral=True)
+
+        if not self._is_member_channel(interaction):
+            return await self._deny_member_channel(interaction)
+
+        removed = self.store.remove_birthday(interaction.user.id)
+        if removed is None:
+            text = NOT_SAVED
+        elif removed:
+            text = "Forgotten. Mittens never knew you had one. 🐾"
+        else:
+            text = "You weren't in the birthday list anyway."
+        await interaction.response.send_message(text, ephemeral=True)
 
     @birthday.command(name="check", description="Show all saved birthdays.")
     async def birthday_check(self, interaction: discord.Interaction) -> None:
@@ -381,6 +410,8 @@ class BirthdayCog(commands.Cog):
             return await interaction.response.send_message(str(exc), ephemeral=True)
 
         entry = self.store.set_birthday(member, day, month)
+        if entry is None:
+            return await interaction.response.send_message(NOT_SAVED, ephemeral=True)
         await interaction.response.send_message(
             f"Written down: **{entry.display_line}** 🐾",
             ephemeral=False,
@@ -399,7 +430,9 @@ class BirthdayCog(commands.Cog):
             return await self._deny_admin(interaction)
 
         removed = self.store.remove_birthday(member.id)
-        if removed:
+        if removed is None:
+            await interaction.response.send_message(NOT_SAVED, ephemeral=True)
+        elif removed:
             await interaction.response.send_message(
                 f"Removed {member.display_name}'s birthday. Mittens has crossed them out. 🐾",
                 ephemeral=False,
@@ -436,22 +469,33 @@ class BirthdayCog(commands.Cog):
         if not isinstance(channel, discord.TextChannel):
             return
 
-        entries = self.store.entries_for_today(now)
-        self.state.last_announcement_date = today
-        self.state.save()
+        if self.state.greeted_date != today:
+            self.state.greeted_date = today
+            self.state.greeted_ids = []
 
-        if not entries:
-            return
+        # Anybody whose post fails is left ungreeted, and the next minute's run
+        # tries them again for as long as the window is open.
+        failed = False
+        for entry in self.store.entries_for_today(now):
+            if entry.user_id in self.state.greeted_ids:
+                continue
+            try:
+                member = await self._resolve_member(guild, entry)
+                user_text = member.mention if member else entry.name
+                await channel.send(
+                    random.choice(BDAY_WISHES).format(user=user_text),
+                    allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+                )
+            except Exception:
+                LOG.exception("could not post the birthday of %s", entry.user_id)
+                failed = True
+                continue
+            self.state.greeted_ids.append(entry.user_id)
+            self.state.save()
 
-        for entry in entries:
-            member = await self._resolve_member(guild, entry)
-            user_text = member.mention if member else entry.name
-            wish = random.choice(BDAY_WISHES).format(user=user_text)
-
-            await channel.send(
-                wish,
-                allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
-            )
+        if not failed:
+            self.state.last_announcement_date = today
+            self.state.save()
 
     @birthday_loop.before_loop
     async def before_birthday_loop(self) -> None:

@@ -22,7 +22,8 @@ import logging
 
 from PIL import Image, ImageFilter
 
-from common.storage import DATA_DIR, load_json, save_json  # re-exported
+from common import images
+from common.storage import DATA_DIR, is_unreadable, load_json, save_json  # re-exported
 
 LOG = logging.getLogger(__name__)
 
@@ -30,11 +31,14 @@ __all__ = [
     "DATA_DIR",
     "IMAGE_SIZE",
     "PetError",
+    "is_unreadable",
     "load_json",
     "prepare_image",
     "save_json",
     "smart_crop_square",
 ]
+
+TOO_MANY_PIXELS = "That picture's dimensions are too large. Try a smaller version of it."
 
 IMAGE_SIZE = 256                      # stored square size, in pixels
 
@@ -134,9 +138,15 @@ def prepare_image(raw: bytes) -> bytes:
     Re-encoding strips whatever metadata the phone attached, and makes a corrupt
     or hostile file fail here rather than somewhere less convenient.
     """
+    with images.DECODE_LOCK:
+        return _prepare(raw)
+
+
+def _prepare(raw: bytes) -> bytes:
     try:
-        img = Image.open(io.BytesIO(raw))
-        img.load()
+        img = images.open_upright(raw, IMAGE_SIZE * 4)
+    except images.ImageTooLarge as exc:
+        raise PetError(TOO_MANY_PIXELS) from exc
     except Exception as exc:
         raise PetError("That file could not be read as an image. Use a PNG or a JPEG.") from exc
 

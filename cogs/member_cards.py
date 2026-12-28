@@ -10,6 +10,8 @@ from typing import Optional
 
 import aiohttp
 import discord
+
+from common import ids
 from bs4 import BeautifulSoup
 from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -19,7 +21,7 @@ from common import storage
 LOG = logging.getLogger(__name__)
 
 # Channel where !register / !whoami may be used and where cards are posted.
-MEMBER_CARD_CHANNEL_ID = 1436115021066408016
+MEMBER_CARD_CHANNEL_ID = ids.BOT_COMMANDS_CHANNEL_ID
 
 DATA_PATH = storage.DATA_DIR / "member_cards.json"
 
@@ -98,8 +100,8 @@ def _load() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _save(data: dict) -> None:
-    storage.save_json(DATA_PATH, data)
+def _save(data: dict) -> bool:
+    return storage.save_json(DATA_PATH, data)
 
 
 def _t(soup: BeautifulSoup, sel: str, default: str = "?") -> str:
@@ -163,7 +165,7 @@ class MemberCards(commands.Cog):
             LOG.exception("Lodestone fetch failed: %s", url)
             return None
 
-    async def _fetch_bytes(self, url: str) -> Optional[bytes]:
+    async def _fetch_bytes(self, url: str, *, keep: bool = True) -> Optional[bytes]:
         if url in self._icon_cache:
             return self._icon_cache[url]
         try:
@@ -172,7 +174,8 @@ class MemberCards(commands.Cog):
             ) as r:
                 if r.status == 200:
                     data = await r.read()
-                    self._icon_cache[url] = data
+                    if keep:
+                        self._icon_cache[url] = data
                     return data
         except Exception:
             LOG.warning("Image fetch failed: %s", url)
@@ -545,7 +548,8 @@ class MemberCards(commands.Cog):
                     urls.append(icon_url)
 
         async def _fetch(u: str) -> tuple[str, bytes | None]:
-            return u, await self._fetch_bytes(u)
+            # Job icons are the same for everybody; a portrait is one person's.
+            return u, await self._fetch_bytes(u, keep=u != char.get("Portrait"))
 
         pairs     = await asyncio.gather(*[_fetch(u) for u in urls])
         icon_data = {u: d for u, d in pairs if d}
@@ -555,6 +559,7 @@ class MemberCards(commands.Cog):
 
     # ── Commands ──────────────────────────────────────────────────────────────
     @commands.command(name="register")
+    @commands.cooldown(2, 20.0, commands.BucketType.user)
     async def register(self, ctx: commands.Context, *, args: str = "") -> None:
         """!register <name> <server>  |  !register <lodestone_id>  |  !register <lodestone_url>"""
         if not self._in_card_channel(ctx):
@@ -611,11 +616,14 @@ class MemberCards(commands.Cog):
                 "world":         profile["Character"].get("Server", "?"),
                 "registered_at": datetime.now(timezone.utc).date().isoformat(),
             }
-            _save(cards)
+            if not _save(cards):
+                await ctx.send("I couldn't save that. Try again in a moment.", delete_after=12)
+                return
 
             await ctx.send(file=await self._card_file(profile))
 
     @commands.command(name="whoami")
+    @commands.cooldown(2, 20.0, commands.BucketType.user)
     async def whoami(self, ctx: commands.Context, member: Optional[discord.Member] = None) -> None:
         """!whoami  or  !whoami @user"""
         if not self._in_card_channel(ctx):

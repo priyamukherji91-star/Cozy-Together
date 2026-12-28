@@ -63,6 +63,19 @@ the reminder) — they don't run the command.
 
 ---
 
+## Changing, cancelling and repeating
+
+Same roles and channels as `/event`. Each one lets you pick from the upcoming events.
+
+- **`/event_edit`** opens the form filled in with what's there now. If the time changes,
+  Mittens says so in #general and in the thread, and the reminder follows the new time.
+- **`/event_cancel`** asks first, then posts that it's off. The thread stays.
+- **`/event_repeat`** copies an event forward every 1, 2 or 4 weeks, up to 8 more times,
+  at the same UK clock time. Every copy is its own event with its own reminder, and they
+  share the original's thread.
+
+---
+
 ## Time zones — how times are handled
 
 - **You type in UK time.** Mittens always reads your typed time as **UK local**

@@ -1,6 +1,6 @@
 """Press every button in `pet_care` against stubs and report anything that raises.
 
-The same argument as `check_panel.py`, one cog over: importing a module says
+Importing a module says
 nothing about a screen that is only built when somebody clicks. This walks the
 interaction paths — the panel, the dex, the album, the manage screens, both
 pop-ups, the right-click — with a stub guild and a stub interaction, against a

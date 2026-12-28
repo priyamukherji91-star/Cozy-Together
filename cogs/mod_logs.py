@@ -1,16 +1,25 @@
 # cogs/mod_logs.py
 # -*- coding: utf-8 -*-
+import asyncio
 import datetime
 import logging
+from collections import deque
 from typing import Iterable, Optional, List, Tuple
 
 import discord
+
+from common import ids
 from discord.ext import commands
 
-GUILD_ID = 1425974791516586045
+GUILD_ID = ids.GUILD_ID
 LOG_CHANNEL_ID = 1440788870663770302
 
 LOG = logging.getLogger(__name__)
+
+# Discord sends each audit log entry on its own, sometimes just after the event
+# it explains, so a lookup waits this long for it to turn up.
+AUDIT_TRIES = 8
+AUDIT_WAIT = 0.25
 
 
 def _shorten(text: str, limit: int = 1024) -> str:
@@ -39,6 +48,7 @@ class ModLogs(commands.Cog):
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self._audit: deque[discord.AuditLogEntry] = deque(maxlen=100)
 
     # ──────────────────────────────────────────────────────────────
     # Helpers
@@ -91,113 +101,52 @@ class ModLogs(commands.Cog):
         except Exception:
             LOG.exception("Unexpected error sending log embed to channel %s", channel.id)
 
-    async def _find_message_deleter(
+    @commands.Cog.listener()
+    async def on_audit_log_entry_create(self, entry: discord.AuditLogEntry):
+        if entry.guild.id == GUILD_ID:
+            self._audit.append(entry)
+
+    async def _recent_entry(
         self,
         guild: discord.Guild,
-        message: discord.Message,
-    ) -> Optional[discord.Member | discord.User]:
-        """Best-effort: look in audit logs to see who deleted a message."""
+        actions: set[discord.AuditLogAction],
+        target_id: int,
+        *,
+        within: float = 30,
+        channel_id: Optional[int] = None,
+    ) -> Optional[discord.AuditLogEntry]:
+        """Best-effort: the audit entry that explains something that just happened."""
         me = guild.me
-        if not me or not me.guild_permissions.view_audit_log:
+        if guild.id != GUILD_ID or not me or not me.guild_permissions.view_audit_log:
             return None
-
-        try:
+        for attempt in range(AUDIT_TRIES):
+            if attempt:
+                await asyncio.sleep(AUDIT_WAIT)
             now = discord.utils.utcnow()
-            async for entry in guild.audit_logs(
-                limit=6,
-                action=discord.AuditLogAction.message_delete,
-            ):
-                # Only consider very recent entries
-                if (now - entry.created_at).total_seconds() > 15:
+            for entry in reversed(self._audit):
+                if entry.action not in actions:
                     continue
-                target = entry.target
-                extra = entry.extra
-                if not isinstance(target, discord.Member | discord.User):
+                if (now - entry.created_at).total_seconds() > within:
                     continue
-                if target.id != message.author.id:
+                if getattr(entry.target, "id", None) != target_id:
                     continue
-                if getattr(extra, "channel", None) and getattr(extra.channel, "id", None) != message.channel.id:
+                where = getattr(getattr(entry.extra, "channel", None), "id", None)
+                if channel_id is not None and where is not None and where != channel_id:
                     continue
-                return entry.user
-        except discord.Forbidden:
-            LOG.warning("No permission to read audit logs in guild %s", guild.id)
-            return None
-        except discord.HTTPException as exc:
-            LOG.warning("HTTP error reading audit logs in guild %s: %s", guild.id, exc)
-            return None
-        except Exception:
-            LOG.exception("Unexpected error reading audit logs in guild %s", guild.id)
-            return None
+                return entry
         return None
 
-    async def _find_kicker(
-        self,
-        guild: discord.Guild,
-        user: discord.Member,
-    ) -> Optional[discord.Member | discord.User]:
-        """Best-effort: when a member leaves, check if it was a kick via audit log."""
-        me = guild.me
-        if not me or not me.guild_permissions.view_audit_log:
-            return None
-
-        try:
-            now = discord.utils.utcnow()
-            async for entry in guild.audit_logs(
-                limit=6,
-                action=discord.AuditLogAction.kick,
-            ):
-                if (now - entry.created_at).total_seconds() > 30:
-                    continue
-                if entry.target and entry.target.id == user.id:
-                    return entry.user
-        except discord.Forbidden:
-            LOG.warning("No permission to read audit logs in guild %s", guild.id)
-            return None
-        except discord.HTTPException as exc:
-            LOG.warning("HTTP error reading audit logs in guild %s: %s", guild.id, exc)
-            return None
-        except Exception:
-            LOG.exception("Unexpected error reading audit logs in guild %s", guild.id)
-            return None
-        return None
-
-    async def _find_member_update_actor(
-        self,
-        guild: discord.Guild,
-        member: discord.Member,
-    ) -> Optional[discord.Member | discord.User]:
-        """Best-effort: who updated this member (roles/timeout) via audit log."""
-        me = guild.me
-        if not me or not me.guild_permissions.view_audit_log:
-            return None
-
-        try:
-            now = discord.utils.utcnow()
-            async for entry in guild.audit_logs(
-                limit=6,
-                action=discord.AuditLogAction.member_update,
-            ):
-                if (now - entry.created_at).total_seconds() > 30:
-                    continue
-                if entry.target and entry.target.id == member.id:
-                    return entry.user
-        except discord.Forbidden:
-            LOG.warning("No permission to read audit logs in guild %s", guild.id)
-            return None
-        except discord.HTTPException as exc:
-            LOG.warning("HTTP error reading audit logs in guild %s: %s", guild.id, exc)
-            return None
-        except Exception:
-            LOG.exception("Unexpected error reading audit logs in guild %s", guild.id)
-            return None
-        return None
+    @staticmethod
+    def _actor(entry: Optional[discord.AuditLogEntry], unknown: str = "Unknown") -> str:
+        user_id = entry.user_id if entry else None
+        return f"<@{user_id}> (`{user_id}`)" if user_id else unknown
 
     # ──────────────────────────────────────────────────────────────
     # Message events
     # ──────────────────────────────────────────────────────────────
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message):
-        if not message.guild:
+        if not message.guild or message.guild.id != GUILD_ID:
             return
         if not isinstance(message.channel, discord.TextChannel | discord.Thread):
             return
@@ -212,10 +161,11 @@ class ModLogs(commands.Cog):
                 names += f" (+{more} more)"
             attach_info = names
 
-        deleter = await self._find_message_deleter(message.guild, message)
-        deleter_str = (
-            f"{deleter.mention} ({deleter.id})" if isinstance(deleter, discord.Member | discord.User) else "Unknown / self-delete"
+        entry = await self._recent_entry(
+            message.guild, {discord.AuditLogAction.message_delete}, message.author.id,
+            within=15, channel_id=message.channel.id,
         )
+        deleter_str = self._actor(entry, "Unknown / self-delete")
 
         fields = [
             ("Author", f"{message.author.mention} (`{message.author.id}`)", True),
@@ -301,22 +251,6 @@ class ModLogs(commands.Cog):
         )
 
     @commands.Cog.listener()
-    async def on_reaction_add(self, reaction: discord.Reaction, user: discord.User):
-        """
-        Reactions logging disabled (too noisy for this server).
-        Keep the listener so nothing else breaks, but exit immediately.
-        """
-        return
-
-    @commands.Cog.listener()
-    async def on_reaction_remove(self, reaction: discord.Reaction, user: discord.User):
-        """
-        Reactions logging disabled (too noisy for this server).
-        Keep the listener so nothing else breaks, but exit immediately.
-        """
-        return
-
-    @commands.Cog.listener()
     async def on_guild_channel_pins_update(
         self,
         channel: discord.abc.GuildChannel,
@@ -371,7 +305,6 @@ class ModLogs(commands.Cog):
 
         # Timeout
         if before.timed_out_until != after.timed_out_until:
-            before_to = before.timed_out_until
             after_to = after.timed_out_until
             if after_to is not None:
                 val = f"Timed out until {discord.utils.format_dt(after_to, style='F')}"
@@ -382,10 +315,13 @@ class ModLogs(commands.Cog):
         if not changes:
             return
 
-        actor = await self._find_member_update_actor(guild, after)
-        actor_str = (
-            f"{actor.mention} (`{actor.id}`)" if isinstance(actor, discord.Member | discord.User) else "Unknown"
+        # Roles are logged under an action of their own.
+        action = (
+            discord.AuditLogAction.member_role_update
+            if any(name == "Roles" for name, _ in changes)
+            else discord.AuditLogAction.member_update
         )
+        actor_str = self._actor(await self._recent_entry(guild, {action}, after.id))
 
         fields = [
             ("Member", f"{after.mention} (`{after.id}`)", True),
@@ -443,27 +379,9 @@ class ModLogs(commands.Cog):
         if guild.id != GUILD_ID:
             return
 
-        me = guild.me
-        reason = None
-        actor_str = "Unknown"
-        if me and me.guild_permissions.view_audit_log:
-            try:
-                async for entry in guild.audit_logs(
-                    limit=5,
-                    action=discord.AuditLogAction.ban,
-                ):
-                    if entry.target and entry.target.id == user.id:
-                        actor = entry.user
-                        reason = entry.reason
-                        if actor:
-                            actor_str = f"{actor.mention} (`{actor.id}`)"
-                        break
-            except discord.Forbidden:
-                LOG.warning("No permission to read ban audit logs in guild %s", guild.id)
-            except discord.HTTPException as exc:
-                LOG.warning("HTTP error reading ban audit logs in guild %s: %s", guild.id, exc)
-            except Exception:
-                LOG.exception("Unexpected error reading ban audit logs in guild %s", guild.id)
+        entry = await self._recent_entry(guild, {discord.AuditLogAction.ban}, user.id)
+        actor_str = self._actor(entry)
+        reason = entry.reason if entry else None
 
         fields = [
             ("User", f"{user.mention if isinstance(user, discord.Member) else user} (`{user.id}`)", True),
@@ -484,27 +402,9 @@ class ModLogs(commands.Cog):
         if guild.id != GUILD_ID:
             return
 
-        me = guild.me
-        reason = None
-        actor_str = "Unknown"
-        if me and me.guild_permissions.view_audit_log:
-            try:
-                async for entry in guild.audit_logs(
-                    limit=5,
-                    action=discord.AuditLogAction.unban,
-                ):
-                    if entry.target and entry.target.id == user.id:
-                        actor = entry.user
-                        reason = entry.reason
-                        if actor:
-                            actor_str = f"{actor.mention} (`{actor.id}`)"
-                        break
-            except discord.Forbidden:
-                LOG.warning("No permission to read unban audit logs in guild %s", guild.id)
-            except discord.HTTPException as exc:
-                LOG.warning("HTTP error reading unban audit logs in guild %s: %s", guild.id, exc)
-            except Exception:
-                LOG.exception("Unexpected error reading unban audit logs in guild %s", guild.id)
+        entry = await self._recent_entry(guild, {discord.AuditLogAction.unban}, user.id)
+        actor_str = self._actor(entry)
+        reason = entry.reason if entry else None
 
         fields = [
             ("User", f"{user} (`{user.id}`)", True),
@@ -527,14 +427,14 @@ class ModLogs(commands.Cog):
         if guild.id != GUILD_ID:
             return
 
-        kicker = await self._find_kicker(guild, member)
-        if not kicker:
+        entry = await self._recent_entry(guild, {discord.AuditLogAction.kick}, member.id)
+        if not entry:
             # Probably just left; you said you already have a join/leave channel, so ignore.
             return
 
         fields = [
             ("User", f"{member} (`{member.id}`)", True),
-            ("Kicked by", f"{kicker.mention} (`{kicker.id}`)", True),
+            ("Kicked by", self._actor(entry), True),
         ]
 
         await self._send_log(

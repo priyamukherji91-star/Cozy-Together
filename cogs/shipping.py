@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 import asyncio
 import datetime
+import hashlib
 import io
 import logging
 import random
 from dataclasses import dataclass
+from pathlib import Path
 
 import discord
+
+from common import ids
 from discord import app_commands
 from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFont
@@ -26,7 +30,7 @@ except Exception:  # pragma: no cover - import-time degradation
 # ───────────────────────────────────────────────
 # CONFIG
 # ───────────────────────────────────────────────
-SHIPPING_CHANNEL_ID = 1436115021066408016  # only allowed here
+SHIPPING_CHANNEL_ID = ids.BOT_COMMANDS_CHANNEL_ID  # only allowed here
 
 # Pet names and owner mentions go in the message body, so pin the mentions down.
 MENTIONS = discord.AllowedMentions(users=True, roles=False, everyone=False)
@@ -51,6 +55,9 @@ _SCORE_Y = _HEART_CY + 22    # 94
 # ───────────────────────────────────────────────
 # Visual helpers (Pillow)
 # ───────────────────────────────────────────────
+_FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+
+
 def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     win = ["arialbd.ttf", "Arial Bold.ttf"] if bold else ["arial.ttf", "Arial.ttf"]
     lin_bold = [
@@ -62,7 +69,8 @@ def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
         "/usr/share/fonts/truetype/liberation/LiberationSans.ttf",
     ]
     mac = ["/Library/Fonts/Arial Bold.ttf" if bold else "/Library/Fonts/Arial.ttf"]
-    for name in win + (lin_bold if bold else lin_reg) + mac:
+    ours = [str(_FONT_DIR / ("NotoSans-Bold.ttf" if bold else "NotoSans-Regular.ttf"))]
+    for name in ours + win + (lin_bold if bold else lin_reg) + mac:
         try:
             return ImageFont.truetype(name, size)
         except (IOError, OSError):
@@ -232,7 +240,7 @@ class MittensShipping(commands.Cog):
     async def _ensure_shipping_channel(self, interaction: discord.Interaction) -> bool:
         if not interaction.channel or interaction.channel.id != SHIPPING_CHANNEL_ID:
             await interaction.response.send_message(
-                "🚫 This command only works in <#1436115021066408016> — go spread chaos there.",
+                f"🚫 This command only works in <#{SHIPPING_CHANNEL_ID}> — go spread chaos there.",
                 ephemeral=True,
             )
             return False
@@ -451,7 +459,9 @@ class MittensShipping(commands.Cog):
         image.save(buffer, format="PNG")
         buffer.seek(0)
 
-        ship_id = abs(hash((combo, today))) % 10000
+        # Not hash(): that gives a different answer every time the bot restarts.
+        digest = hashlib.sha256(f"{combo[0]}-{combo[1]}-{today}".encode()).hexdigest()
+        ship_id = int(digest, 16) % 10000
         embed = discord.Embed(
             title=f"💘 {left.name} × {right.name}",
             color=_score_color(score),

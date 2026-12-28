@@ -6,6 +6,8 @@ from dataclasses import dataclass, asdict, fields
 from typing import Optional
 
 import discord
+
+from common import ids
 from discord.ext import commands
 from discord import app_commands
 
@@ -14,13 +16,13 @@ from common import storage
 LOG = logging.getLogger("cozy.onboarding")
 
 # ── IDs ───────────────────────────────────────────────────────────
-GUILD_ID = 1425974791516586045
+GUILD_ID = ids.GUILD_ID
 GET_ROLES_CHANNEL_ID = 1426292897321455779
 ACTIVITY_PING_CHANNEL_ID = 1444407439016595487
 
 # ── Core roles ────────────────────────────────────────────────────
-FRESH_MEAT_ID = 1435680183700160662
-COZY_GREMLINS_ID = 1425978340304621769
+FRESH_MEAT_ID = ids.FRESH_MEAT_ROLE_ID
+COZY_GREMLINS_ID = ids.COZY_GREMLINS_ROLE_ID
 
 # ── Pronouns ──────────────────────────────────────────────────────
 HE_HIM_ID = 1426292898025967667
@@ -95,6 +97,33 @@ def _get_role(guild: discord.Guild, role_id: int) -> discord.Role | None:
     return guild.get_role(role_id)
 
 
+async def _change_roles(
+    interaction: discord.Interaction,
+    *,
+    add: Optional[discord.Role] = None,
+    remove: tuple[discord.Role, ...] = (),
+    reason: str,
+    done: str,
+) -> None:
+    """Swap roles on whoever clicked and tell them how it went.
+
+    Answers Discord before touching any role: a click has to be acknowledged
+    within three seconds, and role changes can queue for longer than that. Adds
+    before it removes, so a failure never leaves somebody with neither.
+    """
+    member = interaction.user
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        if add is not None and add not in member.roles:
+            await member.add_roles(add, reason=reason)
+        if remove:
+            await member.remove_roles(*remove, reason=reason)
+    except discord.HTTPException:
+        LOG.exception("could not change roles for member %s", member.id)
+        done = "I couldn't change that role. Try again, or ask a mod."
+    await interaction.followup.send(done, ephemeral=True)
+
+
 async def _toggle_role(
     interaction: discord.Interaction,
     *,
@@ -114,12 +143,13 @@ async def _toggle_role(
         return
 
     if role in member.roles:
-        await member.remove_roles(role, reason="Self-assigned role toggle")
-        await interaction.response.send_message(f"Removed **{label}**.", ephemeral=True)
-        return
-
-    await member.add_roles(role, reason="Self-assigned role toggle")
-    await interaction.response.send_message(f"Added **{label}**.", ephemeral=True)
+        await _change_roles(
+            interaction, remove=(role,), reason="Self-assigned role toggle", done=f"Removed **{label}**."
+        )
+    else:
+        await _change_roles(
+            interaction, add=role, reason="Self-assigned role toggle", done=f"Added **{label}**."
+        )
 
 
 async def _toggle_dm_role(
@@ -144,17 +174,18 @@ async def _toggle_dm_role(
         return
 
     if add_role in member.roles:
-        await member.remove_roles(add_role, reason="Self-removed DM preference")
-        await interaction.response.send_message(f"Removed **{label}**.", ephemeral=True)
+        await _change_roles(
+            interaction, remove=(add_role,), reason="Self-removed DM preference", done=f"Removed **{label}**."
+        )
         return
 
-    roles_to_add = [add_role]
-    roles_to_remove = [remove_role] if remove_role and remove_role in member.roles else []
-
-    if roles_to_remove:
-        await member.remove_roles(*roles_to_remove, reason="Swapped DM preference")
-    await member.add_roles(*roles_to_add, reason="Self-assigned DM preference")
-    await interaction.response.send_message(f"Added **{label}**.", ephemeral=True)
+    await _change_roles(
+        interaction,
+        add=add_role,
+        remove=(remove_role,) if remove_role and remove_role in member.roles else (),
+        reason="Self-assigned DM preference",
+        done=f"Added **{label}**.",
+    )
 
 
 # ── Server dropdown view ──────────────────────────────────────────
@@ -180,15 +211,13 @@ class ServerSelect(discord.ui.Select):
         if not chosen:
             return await interaction.response.send_message("Role missing.", ephemeral=True)
 
-        for rid in self.role_ids:
-            role = guild.get_role(rid)
-            if role and role in member.roles and role != chosen:
-                await member.remove_roles(role, reason="Changed self-selected server")
-
-        if chosen not in member.roles:
-            await member.add_roles(chosen, reason="Selected server role")
-
-        await interaction.response.send_message(f"Server set to **{chosen.name}**.", ephemeral=True)
+        others = tuple(
+            role for role in member.roles if role.id in self.role_ids and role != chosen
+        )
+        await _change_roles(
+            interaction, add=chosen, remove=others,
+            reason="Selected server role", done=f"Server set to **{chosen.name}**.",
+        )
 
 
 class ServerSelectView(discord.ui.View):
@@ -387,10 +416,14 @@ class WelcomeSetup(commands.Cog):
         done: list[str] = []
         failed: list[str] = []
 
-        roles_channel = await self.post_role_menus(interaction.guild)
+        try:
+            roles_channel = await self.post_role_menus(interaction.guild)
+        except Exception:
+            LOG.exception("could not post the role menus")
+            roles_channel = None
         (done if roles_channel else failed).append(
             f"Role menus in {roles_channel.mention}" if roles_channel
-            else "get-roles channel not found"
+            else "role menus could not be posted"
         )
 
         try:
