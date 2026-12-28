@@ -5,7 +5,7 @@
 The bot has ~34 commands across 17 cogs and, before this, no way to see any of
 them. The presence line advertised `/help` (bot.py) while the only thing that
 answered was discord.py's default `!help`, which lists the five prefix commands
-— ping, fixtest, register, statusnow, whoami — and none of the slash ones. A
+— ping, fixtest, register, whoami — and none of the slash ones. A
 new member ran the advertised command and concluded the bot did nearly nothing.
 
 Two rules shape what's in here:
@@ -25,8 +25,6 @@ will drift when commands are added. Keep it in step.
 """
 from __future__ import annotations
 
-import logging
-
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -34,45 +32,15 @@ from discord.ext import commands
 # From common/ids rather than from the cogs, so one broken cog doesn't take
 # /help down with it. The three channels below belong to one cog each; keep them
 # in step (scripts/check_bot.py compares them).
-from common.ids import BOT_COMMANDS_CHANNEL_ID, FRESH_MEAT_ROLE_ID, PANEL_CHANNEL_ID
-from common.ids import EVENT_MANAGER_ROLE_ID, GHOUL_ROLE_ID, MAMA_CAT_ROLE_ID
+from common import permissions
+from common.ids import BOT_COMMANDS_CHANNEL_ID, PANEL_CHANNEL_ID
 
-EVENT_ROLE_IDS = {GHOUL_ROLE_ID, MAMA_CAT_ROLE_ID, EVENT_MANAGER_ROLE_ID}
 GET_ROLES_CHANNEL_ID = 1426292897321455779
 PET_CARE_CHANNEL_ID = 1537820996390883440
 PET_PHOTO_CHANNEL_ID = 1427657614061207724
 
-LOG = logging.getLogger(__name__)
-
 # The bot-commands channel — the one !register and !whoami already live in.
 HELP_CHANNEL_ID = BOT_COMMANDS_CHANNEL_ID
-
-
-def _roles_of(user: discord.abc.User) -> set[int]:
-    return {r.id for r in getattr(user, "roles", [])}
-
-
-def _can_shame(user: discord.abc.User) -> bool:
-    """Mirrors `mittens_wallofshame.can_shame`: everyone but Fresh Meat."""
-    perms = getattr(user, "guild_permissions", None)
-    if perms is not None and perms.administrator:
-        return True
-    return FRESH_MEAT_ROLE_ID not in _roles_of(user)
-
-
-def _can_event(user: discord.abc.User) -> bool:
-    """Mirrors the role check at the top of `events.event`."""
-    return bool(_roles_of(user) & EVENT_ROLE_IDS)
-
-
-def _is_staff(user: discord.abc.User) -> bool:
-    """Whoever the staff panel would open for — asked rather than restated."""
-    try:
-        from cogs.admin_panel import may_open  # noqa: PLC0415
-    except Exception:       # a broken panel shouldn't take /help with it
-        LOG.warning("the staff panel isn't importable", exc_info=True)
-        return False
-    return isinstance(user, discord.Member) and may_open(user)
 
 
 class Help(commands.Cog):
@@ -117,7 +85,6 @@ class Help(commands.Cog):
             name="⚔️ FFXIV",
             value=(
                 "`/resets next` — when the daily and weekly resets land\n"
-                "`/resets countdown` — the short version\n"
                 "`!register` — link your Lodestone character and get a card\n"
                 "`!whoami` — show your card again\n"
                 "*(those last two start with `!`, not `/`)*"
@@ -126,16 +93,15 @@ class Help(commands.Cog):
         )
 
         fun = [
-            "`/ship` — ship two members",
-            "`/shiprandom` — ship two at random",
-            "`/shipwithrandom` — ship someone with a random victim",
+            "`/ship` — ship two members. Leave a name out and Mittens picks for you",
             "`/shippet` — ship a pet with a member, or with another pet",
+            "`/ship_optout` — keep yourself out of the shipping, or come back in",
         ]
-        if _can_shame(user):
+        if permissions.can_shame(user):
             fun.append("`/shame` — send a message link to the wall of shame")
         embed.add_field(name="💞 Fun", value="\n".join(fun), inline=False)
 
-        if _can_event(user):
+        if permissions.can_run_events(user):
             embed.add_field(
                 name="🗓️ Events",
                 value=(
@@ -151,7 +117,7 @@ class Help(commands.Cog):
         # Staff only, and only a pointer: the panel explains itself once it's
         # open, and the whole reason it exists is that nobody should have to
         # read a list of twenty staff commands anywhere.
-        if _is_staff(user):
+        if permissions.may_open_panel(user):
             embed.add_field(
                 name="😾 Staff",
                 value=(

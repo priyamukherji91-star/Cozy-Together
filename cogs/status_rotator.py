@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from common import lines
+from common import lines, permissions
 
 ROTATE_MINUTES = 5  # change if you want a different interval
 
@@ -121,7 +121,7 @@ STATUS_LINES: tuple[str, ...] = lines.register(
 class StatusRotator(commands.Cog):
     """
     Rotates Mittens' presence every ROTATE_MINUTES using short, cat-chaotic lines.
-    Includes /status_now and !statusnow to rotate on demand.
+    Includes /status_now to rotate on demand.
 
     Startup notes:
     - We DO NOT await wait_until_ready() in cog_load (that deadlocks startup).
@@ -196,32 +196,13 @@ class StatusRotator(commands.Cog):
         description="Rotate Mittens' status immediately.",
     )
     async def status_now(self, interaction: discord.Interaction):
-        # The same people the staff panel's 🔄 button is for.
-        from cogs.admin_panel import _is_staff  # noqa: PLC0415
-
-        if not isinstance(interaction.user, discord.Member) or not _is_staff(interaction.user):
+        if not isinstance(interaction.user, discord.Member) or not permissions.is_staff(interaction.user):
             await interaction.response.send_message("You don't have paws for that.", ephemeral=True)
             return
         await self._set_random_status()
         await interaction.response.send_message(
             "New status set. 🐾",
             ephemeral=True,
-        )
-
-    @commands.command(
-        name="statusnow",
-        help="Rotate Mittens' status immediately.",
-    )
-    @commands.has_permissions(manage_guild=True)
-    async def statusnow_prefix(self, ctx: commands.Context):
-        await self._set_random_status()
-        try:
-            await ctx.message.add_reaction("✅")
-        except discord.HTTPException:
-            pass
-        await ctx.reply(
-            "New status set. 🐾",
-            mention_author=False,
         )
 
 

@@ -2,7 +2,7 @@
 """
 Gatekeeper Cog — Landing Zone ✅ -> role grant
 
-• /setup_gate — posts (or re-posts) the landing-zone message and seeds ✅
+• post_gate — posts (or re-posts) the landing-zone message; /setup_panels calls it
 • on_raw_reaction_add — when a user reacts ✅ in landing-zone:
       -> add member role
       -> remove Fresh Meat
@@ -16,7 +16,6 @@ import discord
 
 from common import ids
 from discord.ext import commands
-from discord import app_commands
 
 LOG = logging.getLogger(__name__)
 
@@ -28,10 +27,6 @@ COZY_GREMLINS_ID     = ids.COZY_GREMLINS_ROLE_ID
 
 ANNOUNCE_CHANNEL_ID  = 1440723935220994048
 
-# By ID, not name: a role anyone could create and call "Ghoul" shouldn't open this.
-MAMA_CAT_ROLE_ID   = ids.MAMA_CAT_ROLE_ID
-GHOUL_ROLE_ID      = ids.GHOUL_ROLE_ID
-
 ACCEPT_EMOJIS = {"✅", "☑️", "✔️"}
 
 GATE_TITLE = "Welcome to Cozy Together"
@@ -40,15 +35,6 @@ GATE_TEXT = (
     "**You’ll be granted the member role and _Fresh Meat_ will be removed.**\n"
     "If you change your mind later, ask a mod."
 )
-
-# ──────────────────────────────────────────────
-def _member_has_power(member: discord.Member) -> bool:
-    ids = {r.id for r in member.roles}
-    return (
-        MAMA_CAT_ROLE_ID in ids
-        or GHOUL_ROLE_ID in ids
-        or member.guild_permissions.administrator
-    )
 
 # ──────────────────────────────────────────────
 async def post_gate(guild: discord.Guild) -> Optional[discord.TextChannel]:
@@ -157,29 +143,6 @@ class Gatekeeper(commands.Cog):
             await ch.send(embed=embed)
         except Exception:
             LOG.exception("Failed to send leave announcement for member %s", member)
-
-    # ────────────── /setup_gate ──────────────
-    @app_commands.command(name="setup_gate", description="Recreate the landing-zone gate message with ✅.")
-    async def setup_gate(self, interaction: discord.Interaction):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member):
-            return await interaction.response.send_message("Guild-only command.", ephemeral=True)
-
-        if not _member_has_power(interaction.user):
-            return await interaction.response.send_message("You don’t have paws for this. 🐾", ephemeral=True)
-
-        try:
-            await interaction.response.defer(ephemeral=True, thinking=False)
-        except discord.InteractionResponded:
-            pass
-
-        channel = await post_gate(interaction.guild)
-        if channel is None:
-            return await interaction.followup.send(
-                "Landing-zone channel not found.", ephemeral=True
-            )
-        await interaction.followup.send(
-            f"Gate message posted in {channel.mention}.", ephemeral=True
-        )
 
     # ────────────── REACTION GATE ──────────────
     @commands.Cog.listener()

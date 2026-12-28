@@ -588,8 +588,7 @@ class ModLogs(commands.Cog):
         # Flags
         flag_changes = []
         pairs = [
-            ("self_mute", "Self mute"),
-            ("self_deaf", "Self deaf"),
+            # Not self mute or deafen: that is somebody using their own mic.
             ("mute", "Server mute"),
             ("deaf", "Server deaf"),
             ("self_stream", "Streaming"),

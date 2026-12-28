@@ -13,7 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 from openai import OpenAI
 
-from common import ids, storage
+from common import ids, permissions, storage
 
 LOG = logging.getLogger(__name__)
 
@@ -63,10 +63,7 @@ class StatusSuggester(commands.Cog):
 
     @staticmethod
     def _has_power(member: discord.Member) -> bool:
-        # The same people the staff panel shows the button to.
-        from cogs.admin_panel import _is_staff  # noqa: PLC0415
-
-        return _is_staff(member)
+        return permissions.is_staff(member)
 
     # ---------------- cleaners ----------------
 

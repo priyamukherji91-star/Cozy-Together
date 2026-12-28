@@ -31,15 +31,12 @@ from datetime import timedelta
 import discord
 from discord.ext import commands
 
-from common import ids, lines, mod_history
+from common import ids, lines, mod_history, permissions
 from discord import app_commands
 
 # ──────────────────────────────────────────────────────────────
 # CONFIG
 # ──────────────────────────────────────────────────────────────
-MAMA_CAT_ROLE_ID      = ids.MAMA_CAT_ROLE_ID
-GHOUL_ROLE_ID         = ids.GHOUL_ROLE_ID
-POWER_ROLE_IDS        = {MAMA_CAT_ROLE_ID, GHOUL_ROLE_ID}
 FRESH_MEAT_ROLE_ID    = ids.FRESH_MEAT_ROLE_ID
 COZY_GREMLINS_ROLE_ID = ids.COZY_GREMLINS_ROLE_ID
 BLOCKED_ROLE_IDS      = {FRESH_MEAT_ROLE_ID, COZY_GREMLINS_ROLE_ID}
@@ -72,7 +69,7 @@ def _role_ids(member: discord.Member) -> set[int]:
     return {r.id for r in member.roles}
 
 def has_mittens_power(member: discord.Member) -> bool:
-    return bool(_role_ids(member) & POWER_ROLE_IDS)
+    return permissions.has_staff_role(member)
 
 def is_blocked(member: discord.Member) -> bool:
     """A plain member. Staff hold the member role too, so theirs doesn't count."""

@@ -1,18 +1,23 @@
 # -*- coding: utf-8 -*-
+import io
+import logging
 import re
 import textwrap
 import discord
 
-from common import ids
-
-from common import lines
+from common import lines, permissions
 from discord.ext import commands
 from discord import app_commands
 
 # ── CONFIG ─────────────────────────────────────────────────────────
 WALL_CHANNEL_ID = 1426306248042614906   # wall-of-shame
 WALL_CHANNEL_NAME = "wall-of-shame"     # fallback by name
-FRESH_MEAT_ROLE_ID = ids.FRESH_MEAT_ROLE_ID
+
+LOG = logging.getLogger(__name__)
+
+MAX_PICTURE_BYTES = 8 * 1024 * 1024
+PICTURE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
+ADULT = "That's from an age-restricted channel, so it stays there. 🐾"
 
 # ── FOOTER LINES (Mittens’ judgments) ───────────────────────────────
 MITTENS_TAUNTS: tuple[str, ...] = lines.register(
@@ -58,12 +63,6 @@ MESSAGE_LINK_RE = re.compile(
 )
 
 # ── HELPERS ────────────────────────────────────────────────────────
-def can_shame(member: discord.Member) -> bool:
-    """Everyone except Fresh Meat can shame. Admins always can."""
-    if getattr(member.guild_permissions, "administrator", False):
-        return True
-    return FRESH_MEAT_ROLE_ID not in {r.id for r in member.roles}
-
 def can_read(member: discord.Member, channel: discord.TextChannel | discord.Thread) -> bool:
     """Whether the member can already see this channel's messages.
 
@@ -136,13 +135,70 @@ async def send_to_wall(
     footer = (custom_footer or random_taunt(target.author.display_name)).strip()
     embed = build_embed(target, footer, reporter_name=reporter_name)
 
+    picture = await _picture(target)
+    if picture is not None:
+        embed.set_image(url=f"attachment://{picture.filename}")
+
+    view = discord.ui.View(timeout=None)
+    view.add_item(TakeDownButton())
     await channel.send(
         content=target.author.mention if ping_user else target.author.display_name,
         embed=embed,
+        view=view,
+        file=picture or discord.utils.MISSING,
         allowed_mentions=discord.AllowedMentions(
             everyone=False, users=ping_user, roles=False, replied_user=False
         ),
     )
+
+async def _picture(msg: discord.Message) -> discord.File | None:
+    """The message's first picture, copied: Discord's links to it expire."""
+    for a in msg.attachments:
+        kind = (a.content_type or "").split(";")[0]
+        if kind in PICTURE_TYPES and not a.is_spoiler() and a.size <= MAX_PICTURE_BYTES:
+            try:
+                return discord.File(io.BytesIO(await a.read()), filename=f"evidence.{PICTURE_TYPES[kind]}")
+            except discord.HTTPException:
+                LOG.warning("could not copy a picture to the wall", exc_info=True)
+                return None
+    return None
+
+def is_adult(channel) -> bool:
+    """Age-restricted, so it can't be copied to a wall everyone can see."""
+    try:
+        return bool(channel.is_nsfw())
+    except (AttributeError, discord.ClientException):
+        return False
+
+class TakeDownButton(
+    discord.ui.DynamicItem[discord.ui.Button], template=r"cozywall:takedown"
+):
+    """Staff only. Dynamic, so it still works on old posts after a restart."""
+
+    def __init__(self) -> None:
+        super().__init__(discord.ui.Button(
+            label="Take down", emoji="🗑️", style=discord.ButtonStyle.secondary,
+            custom_id="cozywall:takedown",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):  # noqa: ANN001, ARG003
+        return cls()
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not permissions.is_staff(interaction.user):
+            return await interaction.response.send_message(
+                "Only staff can take these down. Ask one nicely. 🐾", ephemeral=True
+            )
+        await interaction.response.defer()
+        LOG.info("wall post %s taken down by %s", interaction.message.id, interaction.user.id)
+        await interaction.message.delete()
+
+async def _answer(interaction: discord.Interaction, text: str) -> None:
+    if interaction.response.is_done():
+        await interaction.followup.send(text, ephemeral=True)
+    else:
+        await interaction.response.send_message(text, ephemeral=True)
 
 # ── CONTEXT MENU ──────────────────────────────────────────────────
 @app_commands.context_menu(name="Send to Wall")
@@ -152,11 +208,15 @@ async def send_to_wall_ctx(interaction: discord.Interaction, message: discord.Me
         return await interaction.response.send_message("Guild only.", ephemeral=True)
 
     member = interaction.user
-    if not isinstance(member, discord.Member) or not can_shame(member):
+    if not isinstance(member, discord.Member) or not permissions.can_shame(member):
         return await interaction.response.send_message(
             "Fresh Meat can’t send to the Wall 🐾", ephemeral=True
         )
 
+    if is_adult(message.channel):
+        return await interaction.response.send_message(ADULT, ephemeral=True)
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
     try:
         await send_to_wall(
             interaction.guild,
@@ -164,9 +224,10 @@ async def send_to_wall_ctx(interaction: discord.Interaction, message: discord.Me
             reporter_name=interaction.user.display_name,
             ping_user=True,
         )
-        await interaction.response.send_message("Sent to the Wall 🐾", ephemeral=True)
+        await _answer(interaction, "Sent to the Wall 🐾")
     except Exception as e:
-        await interaction.response.send_message(f"Couldn’t send it: `{e}`", ephemeral=True)
+        LOG.exception("could not post to the wall")
+        await _answer(interaction, f"Couldn’t send it: `{e}`")
 
 # ── COG WITH SLASH COMMAND ─────────────────────────────────────────
 class MittensWallSlash(commands.Cog):
@@ -195,7 +256,7 @@ class MittensWallSlash(commands.Cog):
             return await interaction.response.send_message("Guild only.", ephemeral=True)
 
         member = interaction.user
-        if not isinstance(member, discord.Member) or not can_shame(member):
+        if not isinstance(member, discord.Member) or not permissions.can_shame(member):
             return await interaction.response.send_message(
                 "Fresh Meat can’t send to the Wall 🐾", ephemeral=True
             )
@@ -213,9 +274,12 @@ class MittensWallSlash(commands.Cog):
                 return await interaction.response.send_message("Can't access that channel.", ephemeral=True)
             if not can_read(member, ch):
                 return await interaction.response.send_message("Couldn't fetch that message.", ephemeral=True)
+            if is_adult(ch):
+                return await interaction.response.send_message(ADULT, ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
             target = await ch.fetch_message(message_id)
         except Exception:
-            return await interaction.response.send_message("Couldn't fetch that message.", ephemeral=True)
+            return await _answer(interaction, "Couldn't fetch that message.")
 
         try:
             footer = (taunt or random_taunt(target.author.display_name))
@@ -226,11 +290,13 @@ class MittensWallSlash(commands.Cog):
                 reporter_name=interaction.user.display_name,
                 ping_user=ping,
             )
-            await interaction.response.send_message("Sent to the Wall 🐾", ephemeral=True)
+            await _answer(interaction, "Sent to the Wall 🐾")
         except Exception as e:
-            await interaction.response.send_message(f"Couldn’t send it: `{e}`", ephemeral=True)
+            LOG.exception("could not post to the wall")
+            await _answer(interaction, f"Couldn’t send it: `{e}`")
 
 async def setup(bot: commands.Bot):
     # Load cog & add context menu
     await bot.add_cog(MittensWallSlash(bot))
+    bot.add_dynamic_items(TakeDownButton)
     bot.tree.add_command(send_to_wall_ctx)

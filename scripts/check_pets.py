@@ -38,6 +38,7 @@ from PIL import Image  # noqa: E402
 
 from cogs import pet_care as P  # noqa: E402
 from petcare import pet_profile, pet_registry  # noqa: E402
+from petcare import views as petcare_views  # noqa: E402
 
 G = 1
 OWNER = P.OWNER_USER_ID
@@ -196,7 +197,7 @@ async def walk_steps(reply, pet_id, typed):
     """
     filled = 1
     for step in range(1, len(pet_profile.STEPS)):
-        nxt = next((v for v in reply.views if isinstance(v, P.NextStepView)), None)
+        nxt = next((v for v in reply.views if isinstance(v, petcare_views.NextStepView)), None)
         if nxt is None or nxt.step != step:
             raise AssertionError(f"no button to step {step + 1} on {reply.said[-1]!r}")
         opened = Inter(reply.user.id)
@@ -207,7 +208,7 @@ async def walk_steps(reply, pet_id, typed):
         reply = Inter(reply.user.id)
         await modal.on_submit(reply)
         filled += 1
-    if any(isinstance(v, P.NextStepView) for v in reply.views):
+    if any(isinstance(v, petcare_views.NextStepView) for v in reply.views):
         raise AssertionError("the last step still offers a next one")
     if "complete" not in (reply.said[-1] or ""):
         raise AssertionError(f"the last step said {reply.said[-1]!r}")
@@ -236,14 +237,14 @@ async def main():
     await press("_build_panel (empty)", cog._build_panel(g))
     await press("_place_panel  (the one that broke)", cog._place_panel(Channel()))
     i = Inter()
-    await press("➕ Add a pet opens its pop-up", P.PetPanelView(cog).add_btn.callback(i))
+    await press("➕ Add a pet opens its pop-up", petcare_views.PetPanelView(cog).add_btn.callback(i))
     await press("the panel's view serialises", _expect(
-        P.PetPanelView(cog).to_components() is not None, "no components"))
+        petcare_views.PetPanelView(cog).to_components() is not None, "no components"))
     await press("nothing to show yet", cog.open_dex(Inter()))
     await press("nothing to manage yet", cog.open_manage(Inter()))
 
     print("\nadding a pet (two pop-ups)")
-    form = P.PetFormModal(cog, attachment=Attachment())
+    form = petcare_views.PetFormModal(cog, attachment=Attachment())
     fill(form, name="Mochi", species="cat", born="2019", known_for="screams at 4am")
     i = Inter()
     await press("first pop-up registers them", form.on_submit(i))
@@ -258,7 +259,7 @@ async def main():
     mochi = pet_registry.get_pet(G, mochi.pet_id)
     await press("…favourite treat and toy are on the bio", _expect(
         mochi.treat == "fishcake" and mochi.toy == "a shoelace", f"saved {mochi}"))
-    bare = P.PetFormModal(cog)      # the panel's version: an empty upload box
+    bare = petcare_views.PetFormModal(cog)      # the panel's version: an empty upload box
     fill(bare, name="Ghost")
     i = Inter()
     await press("a pop-up with no photo is refused, not raised", bare.on_submit(i))
@@ -267,14 +268,14 @@ async def main():
         f"said {i.said}"))
 
     i = Inter(22)
-    slash = P.AddPetModal(cog, "Pickle", Attachment(png((90, 90, 10))))
+    slash = petcare_views.AddPetModal(cog, "Pickle", Attachment(png((90, 90, 10))))
     for key, box in slash.boxes:
         box._value = {"species": "rabbit", "treat": "parsley"}.get(key, "")
     await press("/pet add's pop-up registers them", slash.on_submit(i))
     pickle = pet_registry.find_by_name(G, "Pickle")
     await press("…with the whole bio, the album, and no step 2", _expect(
         pickle is not None and pickle.treat == "parsley" and len(pickle.album) == 1
-        and not any(isinstance(v, P.NextStepView) for v in i.views),
+        and not any(isinstance(v, petcare_views.NextStepView) for v in i.views),
         f"saved {pickle}, said {i.said}"))
     i = Inter(11)
     await press("/pet remove refuses somebody else's pet",
@@ -358,7 +359,7 @@ async def main():
 
     i = Inter(11, channel=photo)
     await press("two pets: asks which", cog.photo_menu(i, Msg(author=22, attachments=two[:1])))
-    pick = next((v for v in i.views if isinstance(v, P.PhotoPickView)), None)
+    pick = next((v for v in i.views if isinstance(v, petcare_views.PhotoPickView)), None)
     await press("…offering only Sam's own pets", _expect(
         pick is not None
         and {o.value for o in pick.children[0].options} == {mochi.pet_id, donny.pet_id},
@@ -371,16 +372,16 @@ async def main():
 
     i = Inter(11, channel=photo)
     await press("own photo: offers registering too", cog.photo_menu(i, Msg(author=11, attachments=two[:1])))
-    pick = next((v for v in i.views if isinstance(v, P.PhotoPickView)), None)
+    pick = next((v for v in i.views if isinstance(v, petcare_views.PhotoPickView)), None)
     j = Inter(11, channel=photo)
-    j.data = {"values": [P.NEW_PET]}
+    j.data = {"values": [petcare_views.NEW_PET]}
     await press("…and registering opens the pop-up", pick.children[0].callback(j))
     await press("…without an upload box, it has the photo", _expect(
         j.modals and j.modals[0].photo is None, "it asked for the photo again"))
 
     i = Inter(OWNER, channel=photo)
     await press("the server owner: every pet", cog.photo_menu(i, Msg(author=22, attachments=two[:1])))
-    pick = next((v for v in i.views if isinstance(v, P.PhotoPickView)), None)
+    pick = next((v for v in i.views if isinstance(v, petcare_views.PhotoPickView)), None)
     await press("…including other people's", _expect(
         pick is not None and braylee.pet_id in {o.value for o in pick.children[0].options},
         "the owner can't reach everybody's pets"))

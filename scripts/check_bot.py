@@ -127,7 +127,7 @@ def undefined_names():
     root = pathlib.Path(entry.__file__).parent
     for name, module in list(sys.modules.items()):
         path = getattr(module, "__file__", None)
-        if name.split(".")[0] in ("bot", "cogs", "common", "petcare") and path and root in pathlib.Path(path).parents:
+        if name.split(".")[0] in ("bot", "cogs", "common", "petcare", "staffpanel") and path and root in pathlib.Path(path).parents:
             walk(compile(pathlib.Path(path).read_text(encoding="utf-8"), path, "exec"), vars(module), name)
     check("no undefined names", not missing, sorted(missing))
 
@@ -445,6 +445,7 @@ async def role_checks():
 async def panel_checks():
     from cogs import admin_panel as A
     from cogs import pet_care as P
+    from staffpanel import core, forms, layout, screens
 
     def every(sections):
         for s in sections:
@@ -452,19 +453,19 @@ async def panel_checks():
             yield from every(s.subs)
 
     boss, gone = member(1, ids.GHOUL_ROLE_ID), member(1)
-    screen = A.HomeScreen(A.Session(entry.bot.get_cog("AdminPanel"), boss))
+    screen = screens.HomeScreen(core.Session(entry.bot.get_cog("AdminPanel"), boss))
     check("panel lets staff press", await screen.interaction_check(Inter(boss)))
     check("but not once the role is gone", not await screen.interaction_check(Inter(gone)))
 
     count = 0
-    for action in every(A._sections()):
+    for action in every(layout.SECTIONS + (core.Section('home', '', layout.HOME_ACTIONS),)):
         if not action.command:
             continue
         count += 1
-        cmd = A._find_command(entry.bot, action.command, None)
+        cmd = core._find_command(entry.bot, action.command, None)
         check(f"panel: /{action.command} exists", cmd is not None)
-        if action.modal and action.modal in A._MODALS:
-            A._MODALS[action.modal]("title", action, {}).to_dict()
+        if action.modal and action.modal in forms._MODALS:
+            forms._MODALS[action.modal]("title", action, {}).to_dict()
     check("panel has its commands", count > 10, count)
 
     for name, cog, module in (("staff", entry.bot.get_cog("AdminPanel"), A), ("pet", entry.bot.get_cog("PetCare"), P)):
@@ -482,6 +483,170 @@ async def panel_checks():
                 except asyncio.TimeoutError:
                     pass
             check(f"{name} panel tries {want}x after {results[0]}", fake.await_count == want, fake.await_count)
+
+
+async def ship_checks():
+    from cogs import shipping as Z
+    cog = entry.bot.get_cog("MittensShipping")
+    people = [member(n) for n in range(1, 6)]
+    bot_user = member(9)
+    bot_user.bot = True
+    guild = NS(members=[*people, bot_user], get_member=lambda i: next((m for m in people if m.id == i), None))
+    made = []
+
+    async def fake(_i, left, right):
+        made.append((left.user.id, right.user.id))
+
+    def inter(uid=1):
+        return Inter(people[uid - 1], guild, channel_id=Z.SHIPPING_CHANNEL_ID)
+
+    with mock.patch.object(cog, "_run_ship", fake):
+        await cog.ship.callback(cog, inter(), people[1], people[2])
+        check("ship takes two names", made[-1] == (2, 3))
+        await cog.ship.callback(cog, inter(), people[1], None)
+        check("one name gets a random partner", made[-1][0] == 2 and made[-1][1] not in (2, 9))
+        await cog.ship.callback(cog, inter(), None, people[1])
+        check("whichever box it was in", made[-1][0] == 2 and made[-1][1] not in (2, 9))
+        await cog.ship_optout.callback(cog, inter(4))
+        for _ in range(60):
+            await cog.ship.callback(cog, inter(), None, None)
+        check("no names picks two people, never a bot or an opt-out",
+              all(a != b and not {a, b} & {4, 9} for a, b in made[-60:]))
+        count = len(made)
+        i = inter()
+        await cog.ship.callback(cog, i, people[3], None)
+        check("an opted-out member can't be shipped by others", len(made) == count and "left out" in i.text, i.text)
+        await cog.ship.callback(cog, inter(4), people[3], people[0])
+        check("but can ship themselves", made[-1] == (4, 1))
+        await cog.ship_optout.callback(cog, inter(4))
+        await cog.ship.callback(cog, inter(), people[3], people[0])
+        check("and can come back", made[-1] == (4, 1) and len(made) == count + 2)
+
+
+async def wall_checks():
+    from cogs import mittens_wallofshame as wall
+    channel = mock.MagicMock(spec=discord.TextChannel)
+    channel.send = mock.AsyncMock()
+    guild = mock.MagicMock()
+    guild.get_channel.return_value = channel
+
+    def message(adult=False, spoiler=False):
+        m = mock.MagicMock(spec=discord.Message)
+        m.content, m.created_at, m.author, m.jump_url = "oh no", discord.utils.utcnow(), member(3), "https://x"
+        m.author.display_avatar.url = "https://a"
+        m.channel = NS(mention="#c", is_nsfw=lambda: adult)
+        a = mock.MagicMock()
+        a.filename, a.content_type, a.size = "cat.png", "image/png", 100
+        a.is_spoiler.return_value, a.read = spoiler, mock.AsyncMock(return_value=b"png")
+        m.attachments = [a]
+        return m
+
+    i = Inter(member(2, ids.COZY_GREMLINS_ROLE_ID), guild)
+    await wall.send_to_wall_ctx.callback(i, message())
+    sent = channel.send.call_args.kwargs
+    check("the wall shows the picture", sent["embed"].image.url == "attachment://evidence.png" and sent["file"], i.text)
+    check("and has a take-down button", sent["view"].children[0].custom_id == "cozywall:takedown")
+    await wall.send_to_wall_ctx.callback(Inter(member(2), guild), message(spoiler=True))
+    check("a spoilered picture stays hidden", channel.send.call_args.kwargs["embed"].image.url is None)
+    count = channel.send.await_count
+    i = Inter(member(2), guild)
+    await wall.send_to_wall_ctx.callback(i, message(adult=True))
+    check("nothing leaves an age-restricted channel", channel.send.await_count == count and "age-restricted" in i.text)
+    for who, gone in ((member(2, ids.COZY_GREMLINS_ROLE_ID), 0), (member(1, ids.GHOUL_ROLE_ID), 1)):
+        i = Inter(who, guild)
+        i.message = NS(id=1, delete=mock.AsyncMock())
+        await wall.TakeDownButton().callback(i)
+        check(f"take down {'works for staff' if gone else 'refuses members'}", i.message.delete.await_count == gone)
+
+
+async def event_create_checks():
+    from cogs import events as E
+    from cogs import onboarding as O
+    cog = entry.bot.get_cog("EventsCog")
+    forum = mock.MagicMock(spec=discord.ForumChannel)
+    forum.available_tags = []
+    forum.flags.require_tag = False
+    url = f"https://discord.com/channels/{ids.GUILD_ID}/88"
+    forum.create_thread = mock.AsyncMock(return_value=NS(thread=NS(jump_url=url)))
+    general, pings = mock.MagicMock(spec=discord.TextChannel), mock.MagicMock(spec=discord.TextChannel)
+    general.send, pings.send = mock.AsyncMock(), mock.AsyncMock()
+    pings.mention = "#pings"
+    made = NS(id=70, edit=mock.AsyncMock())
+    guild = mock.MagicMock()
+    guild.id = ids.GUILD_ID
+    guild.create_scheduled_event = mock.AsyncMock(return_value=made)
+    guild.get_channel.side_effect = {E.FORUM_CHANNEL_ID: forum, E.GENERAL_CHANNEL_ID: general,
+                                     O.ACTIVITY_PING_CHANNEL_ID: pings}.get
+    modal = NS(image=None, **{k: NS(value=v) for k, v in dict(
+        name="Raid", date="2030-06-01", time="7:30pm", description="Snacks", duration="").items()})
+    i = Inter(member(1, ids.EVENT_MANAGER_ROLE_ID), guild)
+    await cog._build_event(i, modal)
+    check("creating an event still works", "Done" in i.text and general.send.await_count == 1
+          and made.edit.await_count == 1 and forum.create_thread.await_count == 1, i.text)
+    view = i.said[-1][1]["view"]
+    view.to_components()
+    role = NS(id=5, name="Treasure Maps", mention="<@&5>", mentionable=False)
+    guild.get_role.return_value = role
+    view.pick._values = ["5"]
+    pings.permissions_for.return_value = discord.Permissions.none()
+    i = Inter(member(1), guild)
+    await view._ping(i)
+    check("an activity ping says when it isn't allowed", "Mention All Roles" in i.text and not pings.send.await_count)
+    pings.permissions_for.return_value = discord.Permissions.all()
+    i = Inter(member(1), guild)
+    await view._ping(i)
+    call = pings.send.call_args
+    check("and otherwise pings that one role, in the ping channel",
+          call.args[0].startswith("<@&5> **Raid**") and call.kwargs["allowed_mentions"].roles == [role]
+          and general.send.await_count == 1)
+
+
+async def panel_event_checks():
+    """The event buttons, pressed the way staff press them."""
+    from staffpanel import core, layout, screens
+    ev = mock.MagicMock()
+    ev.id, ev.name, ev.status = 50, "Raid", discord.EventStatus.scheduled
+    ev.start_time = datetime(2030, 3, 27, 19, 30, tzinfo=timezone.utc)
+    boss = member(1, ids.GHOUL_ROLE_ID)
+    boss.guild = mock.MagicMock()
+    boss.guild.scheduled_events = [ev]
+    session = core.Session(entry.bot.get_cog("AdminPanel"), boss)
+    actions = {a.command: a for a in layout._all_actions()}
+    called = {}
+    for command, picks in (("event_edit", {"event": "50"}), ("event_cancel", {"event": "50"}),
+                           ("event_repeat", {"event": "50", "every": "2", "times": "3"})):
+        session.values.clear()
+        screen = screens.PickScreen(session, actions[command])
+        screen.to_components()
+        session.values.update(picks)
+        check(f"panel {command} is ready once picked", screen.ready())
+        with mock.patch.object(screens, "_call", mock.AsyncMock()) as call:
+            await screens._run(session, Inter(boss), actions[command])
+        called[command] = call.call_args.kwargs
+    check("panel passes what the commands expect", called["event_edit"] == {"event": "50"}
+          and called["event_repeat"]["every"].value == 2 and called["event_repeat"]["times"] == 3, called)
+    check("every panel button matches its command", entry.bot.get_cog("AdminPanel")._audit() == [],
+          entry.bot.get_cog("AdminPanel")._audit())
+    for section in layout._walk_sections(layout.SECTIONS):
+        view = screens.SectionScreen(session, section)
+        view.to_components()
+        view.embed()
+    screens.HomeScreen(session).to_components()
+
+
+def permission_checks():
+    from common import permissions as X
+    manager = member(5)
+    manager.guild_permissions = discord.Permissions(manage_guild=True)
+    who = {"ghoul": member(1, ids.GHOUL_ROLE_ID), "cat": member(2, ids.MAMA_CAT_ROLE_ID),
+           "events": member(3, ids.EVENT_MANAGER_ROLE_ID), "gremlin": member(4, ids.COZY_GREMLINS_ROLE_ID),
+           "manager": manager, "fresh": member(6, ids.FRESH_MEAT_ROLE_ID), "admin": member(7, admin=True)}
+    want = {"has_staff_role": "ghoul cat", "is_staff": "ghoul cat manager admin", "is_admin": "manager admin",
+            "is_administrator": "admin", "can_run_events": "ghoul cat events",
+            "may_open_panel": "ghoul cat manager admin", "can_shame": "ghoul cat events gremlin manager admin"}
+    for rule, names in want.items():
+        got = [n for n, m in who.items() if getattr(X, rule)(m)]
+        check(f"{rule}: {names}", sorted(got) == sorted(names.split()), got)
 
 
 async def backup_checks():
@@ -537,7 +702,8 @@ async def main():
     check("commands serialise", len(commands_) > 10)
     print("     commands:", " ".join(sorted(c.name for c in commands_)))
     for part in (undefined_names, storage_checks, image_checks, lines_checks, xfix_checks, mod_checks,
-                 birthday_checks, event_checks, role_checks, panel_checks, backup_checks, misc_checks):
+                 birthday_checks, event_checks, role_checks, panel_checks, permission_checks,
+                 ship_checks, wall_checks, event_create_checks, panel_event_checks, backup_checks, misc_checks):
         try:
             result = part()
             if asyncio.iscoroutine(result):

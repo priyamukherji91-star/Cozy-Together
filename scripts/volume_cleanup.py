@@ -52,21 +52,19 @@ PETS_IMAGE_DIR = DATA_DIR / "pets"
 # somebody's state deletable.
 PROTECTED = frozenset({
     "pets.json",
-    "pet_treats.json",
     "pet_panel.json",
     "birthdays.json",
     "birthday_state.json",
     "events_reminders.json",
     "ffxiv_resets.json",
     "member_cards.json",
-    "morning_news_state.json",
     "avatar_state.json",
     "onboarding_config.json",
     "admin_panel.json",
     "custom_avatars.json",
     "lines.json",
     "mod_history.json",
-    "pet_nudge.json",
+    "optouts.json",
     "status_optout.json",
 })
 

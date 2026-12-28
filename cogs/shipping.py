@@ -10,7 +10,7 @@ from pathlib import Path
 
 import discord
 
-from common import ids
+from common import ids, optout
 from discord import app_commands
 from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFont
@@ -30,6 +30,8 @@ except Exception:  # pragma: no cover - import-time degradation
 # ───────────────────────────────────────────────
 # CONFIG
 # ───────────────────────────────────────────────
+LEFT_ALONE = "They've asked to be left out of the shipping. 🐾"
+
 SHIPPING_CHANNEL_ID = ids.BOT_COMMANDS_CHANNEL_ID  # only allowed here
 
 # Pet names and owner mentions go in the message body, so pin the mentions down.
@@ -251,16 +253,23 @@ class MittensShipping(commands.Cog):
         guild: discord.Guild,
         exclude_user_ids: set[int] | None = None,
     ) -> list[discord.Member]:
-        excluded = exclude_user_ids or set()
+        excluded = (exclude_user_ids or set()) | optout.everyone_out("ship")
         return [m for m in guild.members if not m.bot and m.id not in excluded]
 
-    @app_commands.command(name="ship", description="Ship two users and let Mittens stir up trouble 💞")
-    @app_commands.describe(user1="First user", user2="Second user")
-    async def ship(self, interaction: discord.Interaction, user1: discord.User, user2: discord.User):
-        await self._run_ship(interaction, _user_side(user1), _user_side(user2))
-
-    @app_commands.command(name="shiprandom", description="Randomly ship two random server members 💘")
-    async def shiprandom(self, interaction: discord.Interaction):
+    @app_commands.command(
+        name="ship", description="Ship two members. Leave a name out and Mittens picks 💞"
+    )
+    @app_commands.describe(
+        user1="Who to ship. Leave empty for someone random.",
+        user2="With whom. Leave empty for someone random.",
+    )
+    @app_commands.checks.cooldown(1, 5.0)
+    async def ship(
+        self,
+        interaction: discord.Interaction,
+        user1: discord.User | None = None,
+        user2: discord.User | None = None,
+    ):
         if not await self._ensure_shipping_channel(interaction):
             return
         guild = interaction.guild
@@ -268,32 +277,36 @@ class MittensShipping(commands.Cog):
             return await interaction.response.send_message(
                 "⚠️ This command can only be used in a server.", ephemeral=True
             )
-        members = self._eligible_members(guild)
-        if len(members) < 2:
-            return await interaction.response.send_message("❌ Not enough members to ship!", ephemeral=True)
-        user1, user2 = random.sample(members, 2)
-        await self._run_ship(interaction, _user_side(user1), _user_side(user2))
-
-    @app_commands.command(name="shipwithrandom", description="Ship one chosen user with a random server member 💞")
-    @app_commands.describe(user="The user Mittens will pair with someone random")
-    async def shipwithrandom(self, interaction: discord.Interaction, user: discord.User):
-        if not await self._ensure_shipping_channel(interaction):
-            return
-        guild = interaction.guild
-        if not guild:
-            return await interaction.response.send_message(
-                "⚠️ This command can only be used in a server.", ephemeral=True
-            )
-        if user.bot:
+        pair = [u for u in (user1, user2) if u is not None]
+        if len(pair) == 1 and pair[0].bot:
             return await interaction.response.send_message(
                 "🤖 Mittens refuses to ship bots. Even chaos has standards.", ephemeral=True
             )
-        members = self._eligible_members(guild, exclude_user_ids={user.id})
-        if not members:
-            return await interaction.response.send_message(
-                "❌ Not enough eligible members to pair with that user!", ephemeral=True
-            )
-        await self._run_ship(interaction, _user_side(user), _user_side(random.choice(members)))
+        if any(self._left_alone(interaction, u.id) for u in pair):
+            return await interaction.response.send_message(LEFT_ALONE, ephemeral=True)
+        spare = self._eligible_members(guild, exclude_user_ids={u.id for u in pair})
+        if len(spare) < 2 - len(pair):
+            return await interaction.response.send_message("❌ Not enough members to ship!", ephemeral=True)
+        pair += random.sample(spare, 2 - len(pair))
+        await self._run_ship(interaction, _user_side(pair[0]), _user_side(pair[1]))
+
+    @app_commands.command(
+        name="ship_optout", description="Keep yourself out of the shipping, or come back in."
+    )
+    @app_commands.guild_only()
+    async def ship_optout(self, interaction: discord.Interaction):
+        out = optout.toggle("ship", interaction.user.id)
+        text = {
+            None: "I couldn't save that, so nothing changed. Try again in a moment.",
+            True: "Done. Nobody else can ship you, and Mittens won't pick you. Run this again to undo it.",
+            False: "You're back in the shipping. Mittens has been waiting.",
+        }[out]
+        await interaction.response.send_message(text, ephemeral=True)
+
+    @staticmethod
+    def _left_alone(interaction: discord.Interaction, user_id: int) -> bool:
+        """They opted out, and this isn't them shipping themselves."""
+        return user_id != interaction.user.id and optout.is_out("ship", user_id)
 
     # ── pets ────────────────────────────────────────────────────
     @app_commands.command(
@@ -336,6 +349,9 @@ class MittensShipping(commands.Cog):
                     "❌ I don't know who or what that is. Pick one from the list.",
                     ephemeral=True,
                 )
+
+        if right.user is not None and self._left_alone(interaction, right.user.id):
+            return await interaction.response.send_message(LEFT_ALONE, ephemeral=True)
 
         # The human reads better on the left.
         if right.key.startswith("u") and left.key.startswith("p"):

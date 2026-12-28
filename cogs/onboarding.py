@@ -379,22 +379,6 @@ class WelcomeSetup(commands.Cog):
                 LOG.debug("could not clear old role menu %s", message_id, exc_info=True)
         return channel
 
-    @app_commands.command(name="setup_roles", description="Post all role selection messages in get-roles.")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    async def setup_roles(self, interaction: discord.Interaction):
-        if interaction.guild is None:
-            return await interaction.response.send_message("Guild only.", ephemeral=True)
-
-        await interaction.response.send_message("⏳ Posting role messages…", ephemeral=True)
-        channel = await self.post_role_menus(interaction.guild)
-        if channel is None:
-            return await interaction.edit_original_response(
-                content="❌ get-roles channel not found."
-            )
-        await interaction.edit_original_response(
-            content=f"✅ Role menus posted in {channel.mention}."
-        )
-
     @app_commands.command(
         name="setup_panels",
         description="Repost the landing-zone gate and the get-roles menus, in their own channels.",

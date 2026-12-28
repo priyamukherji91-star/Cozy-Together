@@ -8,7 +8,7 @@ from pathlib import Path
 
 import discord
 
-from common import ids
+from common import ids, permissions
 from discord.ext import commands, tasks
 from discord import app_commands
 
@@ -34,11 +34,6 @@ DAILY_RESET_UTC = dtime(hour=15, minute=0, tzinfo=timezone.utc)
 # FFXIV Weekly Reset: Tuesday 08:00 UTC
 WEEKLY_RESET_UTC = dtime(hour=8, minute=0, tzinfo=timezone.utc)
 WEEKLY_RESET_WEEKDAY = 1  # Monday=0, Tuesday=1, ...
-
-
-# Optional: restrict admin commands to these roles (or admin permission)
-# Ghoul and Mama Cat, by ID: a role name is something anyone with Manage Roles can copy.
-TEST_ALLOWED_ROLE_IDS = {ids.GHOUL_ROLE_ID, ids.MAMA_CAT_ROLE_ID}
 
 
 DAILY_LINES: tuple[str, ...] = lines.register(
@@ -116,18 +111,8 @@ def pick_line(pool: list[str], recent: list[str], memory: int) -> tuple[str, lis
     return line, [*recent, line][-memory:]
 
 
-def _member_has_power(member: discord.Member) -> bool:
-    role_ids = {r.id for r in member.roles}
-    return (
-        member.guild_permissions.administrator
-        or bool(role_ids & TEST_ALLOWED_ROLE_IDS)
-        or member.guild_permissions.manage_guild
-    )
-
-
 def _member_can_test_resets(member: discord.Member) -> bool:
-    role_ids = {r.id for r in member.roles}
-    return member.guild_permissions.administrator or bool(role_ids & TEST_ALLOWED_ROLE_IDS)
+    return permissions.is_administrator(member) or permissions.has_staff_role(member)
 
 
 @dataclass
@@ -344,7 +329,7 @@ class FFXIVResets(commands.Cog):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("Use this in a server.", ephemeral=True)
 
-        if not _member_has_power(interaction.user):
+        if not permissions.is_staff(interaction.user):
             return await interaction.response.send_message("You don’t have paws for this. 🐾", ephemeral=True)
 
         self.state.channel_id = channel.id
@@ -369,20 +354,6 @@ class FFXIVResets(commands.Cog):
         ]
 
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
-
-    @resets.command(name="countdown", description="Show a simple countdown to the next reset.")
-    async def countdown_cmd(self, interaction: discord.Interaction) -> None:
-        now = utc_now()
-        nd = next_daily_reset(now)
-        nw = next_weekly_reset(now)
-
-        next_one = nd if nd <= nw else nw
-        label = "Daily" if next_one == nd else "Weekly"
-
-        await interaction.response.send_message(
-            f"**Next reset:** {label}\n{fmt_dt(next_one)}",
-            ephemeral=True,
-        )
 
     @resets.command(name="test", description="Send a random daily or weekly reset message to the test channel.")
     @app_commands.describe(kind="Choose whether to test a daily or weekly reset message.")

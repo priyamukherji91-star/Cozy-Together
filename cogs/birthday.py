@@ -15,7 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from common import ids, storage
+from common import ids, permissions, storage
 from common.ids import BOT_COMMANDS_CHANNEL_ID as BOT_COMMAND_CHANNEL_ID
 from common.ids import PANEL_CHANNEL_ID
 
@@ -233,7 +233,7 @@ class BirthdayCog(commands.Cog):
 
     @staticmethod
     def _is_admin_member(member: discord.Member) -> bool:
-        return member.guild_permissions.administrator or member.guild_permissions.manage_guild
+        return permissions.is_admin(member)
 
     async def _deny_member_channel(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_message(

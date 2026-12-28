@@ -44,7 +44,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from discord.utils import MISSING
 
-from common import ids, storage
+from common import ids, permissions, storage
 from common.ids import PANEL_CHANNEL_ID
 
 try:
@@ -76,7 +76,6 @@ COMMAND_CHANNEL_IDS = {COMMAND_CHANNEL_ID, GENERAL_CHANNEL_ID, PANEL_CHANNEL_ID}
 # ...and only by members holding one of these roles. The third is Event Manager:
 # it grants the event commands and nothing else — the staff panel keeps its own, narrower
 # list in `admin_panel.STAFF_ROLE_IDS`, so this set widening can't open that door.
-ALLOWED_ROLE_IDS = {ids.GHOUL_ROLE_ID, ids.MAMA_CAT_ROLE_ID, ids.EVENT_MANAGER_ROLE_ID}
 
 # Everyone is UK-based, so typed times are always UK local. "Europe/London" is the
 # tz-database name for the UK zone; it auto-handles GMT/BST.
@@ -332,6 +331,52 @@ class EventEditModal(discord.ui.Modal, title="Edit the event"):
         await _say(interaction, "Something went wrong changing the event. Check it in Events.")
 
 
+class PingRoleView(discord.ui.View):
+    """Offered to whoever made the event: ping one activity role about it.
+
+    It goes to the activity ping channel, the only place those roles agreed to
+    be pinged, and only once per event.
+    """
+
+    def __init__(self, name: str, start_unix: int, link: str):
+        super().__init__(timeout=600)
+        from cogs.onboarding import ACTIVITY_ROLE_ENTRIES  # noqa: PLC0415
+
+        self.text = f"**{name}** starts <t:{start_unix}:F> (<t:{start_unix}:R>)\n{link}"
+        self.pick = discord.ui.Select(
+            placeholder="Ping an activity role (optional)",
+            options=[
+                discord.SelectOption(label=label, value=str(rid))
+                for label, rid in ACTIVITY_ROLE_ENTRIES[:25]
+            ],
+        )
+        self.pick.callback = self._ping
+        self.add_item(self.pick)
+
+    async def _ping(self, interaction: discord.Interaction) -> None:
+        from cogs.onboarding import ACTIVITY_PING_CHANNEL_ID  # noqa: PLC0415
+
+        role = interaction.guild.get_role(int(self.pick.values[0]))
+        channel = interaction.guild.get_channel(ACTIVITY_PING_CHANNEL_ID)
+        if role is None or channel is None:
+            return await _say(interaction, "I can't find that role or the activity ping channel.")
+        if not role.mentionable and not channel.permissions_for(interaction.guild.me).mention_everyone:
+            return await _say(
+                interaction,
+                f"I'm not allowed to ping that role. I need **Mention All Roles** in {channel.mention}.",
+            )
+        self.stop()
+        await interaction.response.edit_message(view=None)
+        try:
+            await channel.send(
+                f"{role.mention} {self.text}", allowed_mentions=discord.AllowedMentions(roles=[role])
+            )
+        except discord.HTTPException:
+            LOG.exception("could not ping an activity role")
+            return await _say(interaction, f"I couldn't post in {channel.mention}, so nobody was pinged.")
+        await _say(interaction, f"Pinged **{role.name}** in {channel.mention}.")
+
+
 class CancelEventView(discord.ui.View):
     def __init__(self, cog: "EventsCog", event_id: int):
         super().__init__(timeout=300)
@@ -394,7 +439,7 @@ class EventsCog(commands.Cog):
                 "Mittens is very strict and deeply annoying.",
                 ephemeral=True,
             )
-        if not any(role.id in ALLOWED_ROLE_IDS for role in interaction.user.roles):
+        if not permissions.can_run_events(interaction.user):
             return await interaction.response.send_message(
                 "You don’t have paws for that. 🐾",
                 ephemeral=True,
@@ -585,7 +630,10 @@ class EventsCog(commands.Cog):
                 f"\n\n⚠️ I couldn't post the announcement in <#{GENERAL_CHANNEL_ID}> "
                 "(missing **Send Messages** / **Embed Links** there). The event and thread are live."
             )
-        await interaction.followup.send(summary, ephemeral=True)
+        await interaction.followup.send(
+            summary + "\n\nWant to ping people who signed up for this kind of thing?",
+            view=PingRoleView(name, start_unix, event_link), ephemeral=True,
+        )
 
     # ──────────────────────────────────────────────────────────
     # /event_edit, /event_cancel, /event_repeat
@@ -599,7 +647,7 @@ class EventsCog(commands.Cog):
             text = "Guild only."
         elif interaction.channel is None or interaction.channel.id not in COMMAND_CHANNEL_IDS:
             text = f"Use this in <#{COMMAND_CHANNEL_ID}> or <#{GENERAL_CHANNEL_ID}>."
-        elif not any(role.id in ALLOWED_ROLE_IDS for role in interaction.user.roles):
+        elif not permissions.can_run_events(interaction.user):
             text = "You don’t have paws for that. 🐾"
         else:
             return True
