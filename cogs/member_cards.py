@@ -53,6 +53,11 @@ GC_COLORS: dict[str, tuple[int, int, int, int]] = {
 _ACCENT_DEFAULT = (59, 154, 192, 255)
 
 # ── Job table ─────────────────────────────────────────────────────────────────
+_STARTER_CLASSES = {
+    "Gladiator", "Marauder", "Conjurer", "Pugilist", "Lancer", "Rogue", "Archer",
+    "Thaumaturge", "Arcanist",
+}
+
 _JOB: dict[str, tuple[str, str]] = {
     "Paladin / Gladiator":       ("PLD", "Tank"),
     "Warrior / Marauder":        ("WAR", "Tank"),
@@ -74,6 +79,7 @@ _JOB: dict[str, tuple[str, str]] = {
     "Black Mage / Thaumaturge":  ("BLM", "Magic Ranged"),
     "Summoner / Arcanist":       ("SMN", "Magic Ranged"),
     "Red Mage":                  ("RDM", "Magic Ranged"),
+    "Beastmaster":               ("BST", "Other"),         # limited, like Blue Mage
     "Bastion":                   ("BAS", "Tank"),          # Evercold
     "Zephyr":                    ("ZEP", "Phys Ranged"),   # Evercold
     "Pictomancer":               ("PCT", "Magic Ranged"),
@@ -314,7 +320,8 @@ class MemberCards(commands.Cog):
             except ValueError:
                 lvl = 0
             display = tooltip.split(" / ")[0].split(" (")[0].strip()
-            if not display:
+            # A class whose job isn't unlocked yet has never been on the card.
+            if not display or display in _STARTER_CLASSES:
                 continue
             # By full name, then by the job's own name, so a job this list has
             # never heard of still shows up instead of silently vanishing.

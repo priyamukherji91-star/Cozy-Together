@@ -897,6 +897,12 @@ async def new_job_checks():
     cards = entry.bot.get_cog("MemberCards")
     jobs = {"Tank": [("BAS", 110, None), ("PLD", 100, None)], "Other": [("NEW", 3, None)]}
     base = cards._parse("1", "<html></html>", None)
+    page = "".join(f'<li><img data-tooltip="{t}" src="s{n}">{lv}</li>' for n, (t, lv) in enumerate(
+        (("Paladin / Gladiator", 100), ("Gladiator", 24), ("Beastmaster (Limited Job)", 50), ("Zephyr", 90), ("Newjob", 1))))
+    got = cards._parse("1", f'<div class="character__level__list"><ul>{page}</ul></div>', None)["JobsByRole"]
+    got = {r: [(a, lv) for a, lv, _ in v] for r, v in got.items() if v}
+    check("jobs are read right, starter classes left out", got == {
+        "Tank": [("PLD", 100)], "Phys Ranged": [("ZEP", 90)], "Other": [("BST", 50), ("NEW", 1)]}, got)
     base["JobsByRole"] = jobs
     file = await cards._card_file(base)
     check("a card draws with a job nobody has heard of", Image.open(file.fp).size[0] > 100)
