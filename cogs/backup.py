@@ -2,10 +2,12 @@
 # -*- coding: utf-8 -*-
 """Copies of everything the bot remembers.
 
-Two layers, because they cover different accidents:
+Three layers, because they cover different accidents:
 
 * A daily zip of the JSON files, kept on the volume for two weeks. That undoes
   a bad edit or a damaged file, but goes down with the volume.
+* Once a week, the lot, photos included, posted in a private channel that staff
+  pick on the panel. Off until they do.
 * `/backup`, which hands an administrator the lot, photos included, to keep
   somewhere else. Only the person who ran it sees the files.
 """
@@ -15,19 +17,21 @@ import asyncio
 import io
 import logging
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from common import storage
+from common import ids, settings, storage
 
 log = logging.getLogger("cozy.backup")
 
 BACKUP_DIR = storage.DATA_DIR / "backups"
 KEEP = 14
+SENT_PATH = storage.DATA_DIR / "backup_sent.json"
+BETWEEN_POSTS = timedelta(days=7)
 PART_BYTES = 8 * 1024 * 1024
 SKIP_DIRS = {"backups", "lost+found"}
 
@@ -98,6 +102,54 @@ class Backup(commands.Cog):
                 log.info("[backup] wrote the snapshot for %s", today)
         except Exception:
             log.exception("[backup] snapshot failed")
+        try:
+            await self.weekly_copy(datetime.now(timezone.utc))
+        except Exception:
+            log.exception("[backup] the weekly copy failed")
+
+    @daily_snapshot.before_loop
+    async def _ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def weekly_copy(self, now: datetime) -> bool:
+        """Post everything in the channel staff picked, if a week has passed."""
+        cid = settings.channel_id("backup")
+        guild = self.bot.get_guild(ids.GUILD_ID)
+        if cid is None or guild is None:
+            return False
+        sent = storage.load_json(SENT_PATH, default={}).get("at")
+        if storage.is_unreadable(SENT_PATH) or (
+            sent and now - datetime.fromisoformat(sent) < BETWEEN_POSTS
+        ):
+            return False
+        # Checked every time: a private channel can be opened up later.
+        channel = guild.get_channel(cid)
+        setting = next(c for c in settings.CHANNELS if c.key == "backup")
+        problem = settings.problem_with(setting, channel)
+        if problem:
+            log.error("[backup] the weekly copy wasn't posted: %s", problem)
+            return False
+        parts, too_big = await asyncio.to_thread(plan_parts, PART_BYTES)
+        for n, paths in enumerate(parts, 1):
+            raw = await asyncio.to_thread(zip_part, paths)
+            await channel.send(
+                f"💾 Weekly backup, part {n} of {len(parts)}. Private: it has birthdays and warnings in it.",
+                file=discord.File(io.BytesIO(raw), filename=f"mittens-{now.date().isoformat()}-{n}.zip"),
+            )
+        if too_big:
+            log.error("[backup] too big for the weekly copy: %s", ", ".join(map(str, too_big)))
+        storage.save_json(SENT_PATH, {"at": now.isoformat()})
+        return True
+
+    @staticmethod
+    def last_backups() -> tuple[str | None, str | None]:
+        """When the daily and weekly copies were last made, for the health screen."""
+        daily = sorted(BACKUP_DIR.glob("data-*.zip"))
+        sent = storage.load_json(SENT_PATH, default={}).get("at")
+        return (
+            f"<t:{int(daily[-1].stat().st_mtime)}:R>" if daily else None,
+            f"<t:{int(datetime.fromisoformat(sent).timestamp())}:R>" if sent else None,
+        )
 
     @app_commands.command(
         name="backup", description="Download a copy of everything Mittens remembers (admin only)."

@@ -65,6 +65,9 @@ PROTECTED = frozenset({
     "lines.json",
     "mod_history.json",
     "optouts.json",
+    "settings.json",
+    "levelups.json",
+    "backup_sent.json",
     "status_optout.json",
 })
 

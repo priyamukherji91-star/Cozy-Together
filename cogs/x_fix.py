@@ -11,6 +11,8 @@ from typing import Tuple, Optional, Iterable, List
 import aiohttp
 import discord
 from discord.ext import commands
+
+from common import settings
 from urllib.parse import urljoin
 
 log = logging.getLogger("cozy.x_fix")
@@ -377,6 +379,8 @@ class XFixCog(commands.Cog):
         lcontent = message.content.lower()
         if not any(d in lcontent for d in FIXABLE_DOMAINS):
             log.debug("RETURN id=%s channel=%s: no fixable domain in content", message.id, cid)
+            return
+        if not settings.is_on("links"):
             return
         if _has_skip_domain(message.content):
             log.debug("RETURN id=%s channel=%s: content already contains a fixed/skip domain", message.id, cid)

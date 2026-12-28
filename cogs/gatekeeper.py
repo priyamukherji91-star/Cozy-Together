@@ -14,7 +14,7 @@ from typing import Optional
 
 import discord
 
-from common import ids
+from common import ids, settings
 from discord.ext import commands
 
 LOG = logging.getLogger(__name__)
@@ -25,7 +25,6 @@ LANDING_ZONE_ID      = 1428313417244213298
 FRESH_MEAT_ID        = ids.FRESH_MEAT_ROLE_ID
 COZY_GREMLINS_ID     = ids.COZY_GREMLINS_ROLE_ID
 
-ANNOUNCE_CHANNEL_ID  = 1440723935220994048
 
 ACCEPT_EMOJIS = {"✅", "☑️", "✔️"}
 
@@ -82,10 +81,10 @@ class Gatekeeper(commands.Cog):
     # ────────────── JOIN (embed + avatar) ──────────────
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
-        if member.bot or member.guild.id != GUILD_ID:
+        if member.bot or member.guild.id != GUILD_ID or not settings.is_on("welcome"):
             return
 
-        ch = member.guild.get_channel(ANNOUNCE_CHANNEL_ID)
+        ch = member.guild.get_channel(settings.channel_id("welcome"))
         if not isinstance(ch, discord.TextChannel):
             return
 
@@ -116,12 +115,12 @@ class Gatekeeper(commands.Cog):
         try:
             if not member.guild or member.guild.id != GUILD_ID:
                 return
-            if getattr(member, "bot", False):
+            if getattr(member, "bot", False) or not settings.is_on("goodbye"):
                 return
         except Exception:
             return
 
-        ch = member.guild.get_channel(ANNOUNCE_CHANNEL_ID)
+        ch = member.guild.get_channel(settings.channel_id("welcome"))
         if not isinstance(ch, discord.TextChannel):
             return
 

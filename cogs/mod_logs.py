@@ -8,11 +8,10 @@ from typing import Iterable, Optional, List, Tuple
 
 import discord
 
-from common import ids
+from common import ids, settings
 from discord.ext import commands
 
 GUILD_ID = ids.GUILD_ID
-LOG_CHANNEL_ID = 1440788870663770302
 
 LOG = logging.getLogger(__name__)
 
@@ -56,7 +55,7 @@ class ModLogs(commands.Cog):
     def _get_log_channel(self, guild: Optional[discord.Guild]) -> Optional[discord.TextChannel]:
         if not guild or guild.id != GUILD_ID:
             return None
-        ch = guild.get_channel(LOG_CHANNEL_ID)
+        ch = guild.get_channel(settings.channel_id("modlog"))
         if isinstance(ch, discord.TextChannel):
             return ch
         return None

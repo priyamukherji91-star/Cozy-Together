@@ -7,7 +7,7 @@ from typing import Optional
 
 import discord
 
-from common import ids
+from common import ids, settings
 from discord.ext import commands
 from discord import app_commands
 
@@ -62,6 +62,18 @@ ACTIVITY_ROLE_ENTRIES = [
     ("Daily Roulettes", 1444408610485436566),
     ("Unreal", 1452374560694472799),
 ]
+
+PRONOUN_ROLES = [("He/Him", HE_HIM_ID), ("She/Her", SHE_HER_ID), ("They/Them", THEY_THEM_ID)]
+
+
+def server_roles() -> list[tuple[str, int]]:
+    """The server menu: the list above unless staff changed it on the panel."""
+    return settings.role_menu("servers", SERVER_ROLE_ENTRIES)
+
+
+def activity_roles() -> list[tuple[str, int]]:
+    return settings.role_menu("activities", ACTIVITY_ROLE_ENTRIES)
+
 
 _ACTIVITY_ROLE_MAP = {name: role_id for name, role_id in ACTIVITY_ROLE_ENTRIES}
 
@@ -191,7 +203,7 @@ async def _toggle_dm_role(
 # ── Server dropdown view ──────────────────────────────────────────
 class ServerSelect(discord.ui.Select):
     def __init__(self):
-        options = [discord.SelectOption(label=name, value=str(role_id)) for name, role_id in SERVER_ROLE_ENTRIES]
+        options = [discord.SelectOption(label=name, value=str(role_id)) for name, role_id in server_roles()]
         super().__init__(
             placeholder="Choose your server…",
             options=options,
@@ -199,7 +211,6 @@ class ServerSelect(discord.ui.Select):
             max_values=1,
             custom_id="server_select_v1",
         )
-        self.role_ids = [role_id for _, role_id in SERVER_ROLE_ENTRIES]
 
     async def callback(self, interaction: discord.Interaction):
         member = interaction.user
@@ -211,9 +222,13 @@ class ServerSelect(discord.ui.Select):
         if not chosen:
             return await interaction.response.send_message("Role missing.", ephemeral=True)
 
-        others = tuple(
-            role for role in member.roles if role.id in self.role_ids and role != chosen
-        )
+        # Read now: this menu may have been posted before staff changed the list.
+        offered = {role_id for _, role_id in server_roles()}
+        if chosen.id not in offered:
+            return await interaction.response.send_message(
+                "That server isn't on the menu any more.", ephemeral=True
+            )
+        others = tuple(role for role in member.roles if role.id in offered and role != chosen)
         await _change_roles(
             interaction, add=chosen, remove=others,
             reason="Selected server role", done=f"Server set to **{chosen.name}**.",
@@ -268,7 +283,52 @@ class DMPreferenceView(discord.ui.View):
         )
 
 
-# ── Activity ping buttons ─────────────────────────────────────────
+class ActivityButton(
+    discord.ui.DynamicItem[discord.ui.Button], template=r"roles_activity:(?P<rid>\d+)"
+):
+    """One activity role. The role is in the button, so staff can change the list."""
+
+    def __init__(self, role_id: int, label: str = "…") -> None:
+        super().__init__(discord.ui.Button(
+            label=label[:80], style=discord.ButtonStyle.secondary, custom_id=f"roles_activity:{role_id}"
+        ))
+        self.role_id = role_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):  # noqa: ANN001, ARG003
+        return cls(int(match["rid"]), item.label or "…")
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        # Only what's on the list now: a button must never hand out anything else.
+        label = next((name for name, rid in activity_roles() if rid == self.role_id), None)
+        if label is None:
+            return await interaction.response.send_message(
+                "That one isn't on the menu any more.", ephemeral=True
+            )
+        await _toggle_role(interaction, role_id=self.role_id, label=label)
+
+
+def activity_menu() -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    for name, role_id in activity_roles():
+        view.add_item(ActivityButton(role_id, name))
+    return view
+
+
+def activity_embed() -> discord.Embed:
+    return discord.Embed(
+        title="Activity Pings",
+        description=(
+            "Click to add a ping role. Click again to remove it.\n"
+            f"Only pingable in <#{ACTIVITY_PING_CHANNEL_ID}>.\n\n"
+            + "\n".join(f"• {name}" for name, _ in activity_roles())
+        ),
+        colour=discord.Colour.purple(),
+    )
+
+
+# ── Activity ping buttons, as posted before staff could change the list.
+# Kept so a menu already in the channel goes on working until it's updated. ─────────────────────────────────────────
 class ActivityPingView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
@@ -349,17 +409,7 @@ class WelcomeSetup(commands.Cog):
         d_msg = await channel.send(embed=d_embed, view=DMPreferenceView())
 
         # Activity pings
-        activity_lines = [name for name, _ in ACTIVITY_ROLE_ENTRIES]
-        a_embed = discord.Embed(
-            title="Activity Pings",
-            description=(
-                "Click to add a ping role. Click again to remove it.\n"
-                f"Only pingable in <#{ACTIVITY_PING_CHANNEL_ID}>.\n\n"
-                + "\n".join(f"• {name}" for name in activity_lines)
-            ),
-            colour=discord.Colour.purple(),
-        )
-        a_msg = await channel.send(embed=a_embed, view=ActivityPingView())
+        a_msg = await channel.send(embed=activity_embed(), view=activity_menu())
 
         self.config.pronouns_message_id = p_msg.id
         self.config.server_message_id = s_msg.id
@@ -378,6 +428,25 @@ class WelcomeSetup(commands.Cog):
             except Exception:
                 LOG.debug("could not clear old role menu %s", message_id, exc_info=True)
         return channel
+
+    async def refresh_role_menus(self, guild: discord.Guild) -> bool:
+        """Update the two menus staff can change, where they already are."""
+        channel = guild.get_channel(GET_ROLES_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel):
+            return False
+        try:
+            for message_id, embed, view in (
+                (self.config.server_message_id, None, ServerSelectView()),
+                (self.config.activity_message_id, activity_embed(), activity_menu()),
+            ):
+                if not message_id:
+                    return False
+                message = channel.get_partial_message(int(message_id))
+                await (message.edit(embed=embed, view=view) if embed else message.edit(view=view))
+        except discord.HTTPException:
+            LOG.warning("could not update the role menus", exc_info=True)
+            return False
+        return True
 
     @app_commands.command(
         name="setup_panels",
@@ -433,4 +502,5 @@ async def setup(bot):
     bot.add_view(ServerSelectView())
     bot.add_view(DMPreferenceView())
     bot.add_view(ActivityPingView())
+    bot.add_dynamic_items(ActivityButton)
     await bot.add_cog(WelcomeSetup(bot))

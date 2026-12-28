@@ -15,7 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from common import ids, permissions, storage
+from common import ids, permissions, settings, storage
 from common.ids import BOT_COMMANDS_CHANNEL_ID as BOT_COMMAND_CHANNEL_ID
 from common.ids import PANEL_CHANNEL_ID
 
@@ -25,8 +25,6 @@ LOG = logging.getLogger(__name__)
 # CONFIG
 # ──────────────────────────────────────────────────────────────
 GUILD_ID = ids.GUILD_ID
-
-ANNOUNCEMENT_CHANNEL_ID = 1437582015925850239
 
 # This was one constant called MEMBER_COMMAND_CHANNEL_ID, pointing at #general.
 # The name read as "wherever members run commands", which is not what it was —
@@ -454,7 +452,7 @@ class BirthdayCog(commands.Cog):
     @tasks.loop(minutes=1)
     async def birthday_loop(self) -> None:
         now = datetime.now(BIRTHDAY_TZ)
-        if not self._in_post_window(now):
+        if not self._in_post_window(now) or not settings.is_on("birthdays"):
             return
 
         today = _today_key(now)
@@ -465,7 +463,7 @@ class BirthdayCog(commands.Cog):
         if guild is None:
             return
 
-        channel = guild.get_channel(ANNOUNCEMENT_CHANNEL_ID)
+        channel = guild.get_channel(settings.channel_id("birthdays"))
         if not isinstance(channel, discord.TextChannel):
             return
 

@@ -44,7 +44,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from discord.utils import MISSING
 
-from common import ids, permissions, storage
+from common import ids, permissions, settings, storage
 from common.ids import PANEL_CHANNEL_ID
 
 try:
@@ -59,7 +59,6 @@ LOG = logging.getLogger(__name__)
 # CONFIG  (hardcoded constants, matching the existing cogs)
 # ──────────────────────────────────────────────────────────────
 GUILD_ID = ids.GUILD_ID
-FORUM_CHANNEL_ID = 1441764350930063400   # events forum (forum channel, not text)
 GENERAL_CHANNEL_ID = ids.GENERAL_CHANNEL_ID  # where the announcement is posted
 
 # /event may only be invoked from this channel...
@@ -340,14 +339,14 @@ class PingRoleView(discord.ui.View):
 
     def __init__(self, name: str, start_unix: int, link: str):
         super().__init__(timeout=600)
-        from cogs.onboarding import ACTIVITY_ROLE_ENTRIES  # noqa: PLC0415
+        from cogs.onboarding import activity_roles  # noqa: PLC0415
 
         self.text = f"**{name}** starts <t:{start_unix}:F> (<t:{start_unix}:R>)\n{link}"
         self.pick = discord.ui.Select(
             placeholder="Ping an activity role (optional)",
             options=[
                 discord.SelectOption(label=label, value=str(rid))
-                for label, rid in ACTIVITY_ROLE_ENTRIES[:25]
+                for label, rid in activity_roles()[:25]
             ],
         )
         self.pick.callback = self._ping
@@ -490,16 +489,16 @@ class EventsCog(commands.Cog):
         start_unix = int(start_utc.timestamp())
 
         # ── Resolve channels ───────────────────────────────────
-        forum = guild.get_channel(FORUM_CHANNEL_ID)
-        general = guild.get_channel(GENERAL_CHANNEL_ID)
+        forum = guild.get_channel(settings.channel_id("event_forum"))
+        general = guild.get_channel(settings.channel_id("events"))
         if not isinstance(forum, discord.ForumChannel):
             return await interaction.followup.send(
-                "The events forum channel is missing or isn't a forum. Check FORUM_CHANNEL_ID.",
+                "The events forum channel is missing or isn't a forum. An admin can pick one in the staff panel's settings.",
                 ephemeral=True,
             )
         if not isinstance(general, (discord.TextChannel, discord.Thread)):
             return await interaction.followup.send(
-                "The #general announcement channel is missing or unusable. Check GENERAL_CHANNEL_ID.",
+                "The announcement channel is missing. An admin can pick one in the staff panel's settings.",
                 ephemeral=True,
             )
 
@@ -627,7 +626,7 @@ class EventsCog(commands.Cog):
         summary = f"Done. 🐾\n• Event: {event_link}\n• Thread: {thread_link}"
         if not announced:
             summary += (
-                f"\n\n⚠️ I couldn't post the announcement in <#{GENERAL_CHANNEL_ID}> "
+                f"\n\n⚠️ I couldn't post the announcement in {general.mention} "
                 "(missing **Send Messages** / **Embed Links** there). The event and thread are live."
             )
         await interaction.followup.send(
@@ -703,7 +702,7 @@ class EventsCog(commands.Cog):
 
     async def _tell(self, guild: discord.Guild, thread: Optional[discord.Thread], text: str) -> None:
         """Say it in #general and in the discussion thread. Neither is fatal."""
-        for place in (guild.get_channel(GENERAL_CHANNEL_ID), thread):
+        for place in (guild.get_channel(settings.channel_id("events")), thread):
             if place is None:
                 continue
             try:
@@ -807,7 +806,7 @@ class EventsCog(commands.Cog):
             return await _say(interaction, "I can't find that one. Pick an upcoming event from the list.")
         await interaction.response.send_message(
             f"Cancel **{found.name}**, <t:{int(found.start_time.timestamp())}:F>? "
-            "I'll say so in #general and in its thread. The thread stays.",
+            "I'll announce it, and say so in its thread. The thread stays.",
             view=CancelEventView(self, found.id), ephemeral=True,
         )
 
@@ -930,7 +929,7 @@ class EventsCog(commands.Cog):
         guild = self.bot.get_guild(GUILD_ID)
         if guild is None:
             return
-        channel = guild.get_channel(GENERAL_CHANNEL_ID)
+        channel = guild.get_channel(settings.channel_id("events"))
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             return
 

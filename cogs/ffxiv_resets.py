@@ -8,7 +8,7 @@ from pathlib import Path
 
 import discord
 
-from common import ids, permissions
+from common import ids, permissions, settings
 from discord.ext import commands, tasks
 from discord import app_commands
 
@@ -208,6 +208,9 @@ class FFXIVResets(commands.Cog):
         self.weekly_reset_post.cancel()
 
     def _channel_id(self) -> int:
+        # The panel's setting first; `state` is where /resets set_channel used to keep it.
+        if settings.is_changed("resets"):
+            return int(settings.channel_id("resets"))
         return int(self.state.channel_id or DEFAULT_CHANNEL_ID)
 
     async def _already_posted_today(self, channel: discord.TextChannel, title: str) -> bool:
@@ -258,7 +261,7 @@ class FFXIVResets(commands.Cog):
         now = utc_now()
         today = utc_date_str(now)
 
-        if self.state.last_daily_fired_utc_date == today:
+        if self.state.last_daily_fired_utc_date == today or not settings.is_on("daily_reset"):
             return
 
         daily_line, self.state.recent_daily_lines = pick_line(
@@ -291,7 +294,7 @@ class FFXIVResets(commands.Cog):
         if now.weekday() != WEEKLY_RESET_WEEKDAY:
             return
 
-        if self.state.last_weekly_fired_utc_date == today:
+        if self.state.last_weekly_fired_utc_date == today or not settings.is_on("weekly_reset"):
             return
 
         weekly_line, self.state.recent_weekly_lines = pick_line(
@@ -332,8 +335,10 @@ class FFXIVResets(commands.Cog):
         if not permissions.is_staff(interaction.user):
             return await interaction.response.send_message("You don’t have paws for this. 🐾", ephemeral=True)
 
-        self.state.channel_id = channel.id
-        self.state.save()
+        if not settings.set_channel("resets", channel.id):
+            return await interaction.response.send_message(
+                "I couldn't save that, so nothing changed. Try again in a moment.", ephemeral=True
+            )
         await interaction.response.send_message(
             f"Locked in. I’ll post daily/weekly resets in {channel.mention}.",
             ephemeral=True,

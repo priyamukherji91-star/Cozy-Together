@@ -35,7 +35,7 @@ from discord import app_commands  # noqa: E402
 from PIL import Image  # noqa: E402
 
 import bot as entry  # noqa: E402
-from common import ids, images, lines, mod_history, storage  # noqa: E402
+from common import ids, images, lines, mod_history, settings, storage  # noqa: E402
 
 fails = []
 
@@ -575,7 +575,7 @@ async def event_create_checks():
     guild = mock.MagicMock()
     guild.id = ids.GUILD_ID
     guild.create_scheduled_event = mock.AsyncMock(return_value=made)
-    guild.get_channel.side_effect = {E.FORUM_CHANNEL_ID: forum, E.GENERAL_CHANNEL_ID: general,
+    guild.get_channel.side_effect = {settings.channel_id("event_forum"): forum, E.GENERAL_CHANNEL_ID: general,
                                      O.ACTIVITY_PING_CHANNEL_ID: pings}.get
     modal = NS(image=None, **{k: NS(value=v) for k, v in dict(
         name="Raid", date="2030-06-01", time="7:30pm", description="Snacks", duration="").items()})
@@ -649,6 +649,259 @@ def permission_checks():
         check(f"{rule}: {names}", sorted(got) == sorted(names.split()), got)
 
 
+def fake_guild(private=(), public=(), forums=()):
+    """A guild whose channels are staff-only or open to members."""
+    g = mock.MagicMock()
+    g.id = ids.GUILD_ID
+    g.default_role, g.me = Role(1), member(500, rank=50)
+    g.get_role.side_effect = lambda rid: Role(rid)
+    channels = {}
+    for cid in (*private, *public, *forums):
+        c = mock.MagicMock(spec=discord.ForumChannel if cid in forums else discord.TextChannel)
+        c.id, c.guild, c.mention, c.send = cid, g, f"<#{cid}>", mock.AsyncMock()
+        c.permissions_for.side_effect = lambda who, cid=cid: (
+            discord.Permissions.all() if who is g.me or cid not in private else discord.Permissions.none())
+        channels[cid] = c
+    g.get_channel.side_effect = channels.get
+    return g, channels
+
+
+async def settings_checks():
+    from cogs import onboarding as O
+    from staffpanel import core, settings_screens as V
+    admin_id = ids.ADMIN_COMMAND_CHANNEL_ID
+    others = [c.default for c in settings.CHANNELS if c.default and not c.forum]
+    forum = settings.channel_id("event_forum")
+    g, _ = fake_guild(private=others, forums=[forum])
+    check("the default channels have no problems", settings.problems(g) == [], settings.problems(g))
+    g, _ = fake_guild(private=[600], public=[*others, 601], forums=[forum])
+    check("a staff channel members can see is reported", len(settings.problems(g)) == 3, settings.problems(g))
+    check("defaults hold until changed", settings.channel_id("reports") == admin_id
+          and settings.channel_id("backup") is None and settings.is_on("links"))
+
+    boss = member(1, admin=True)
+    boss.guild = g
+    session = core.Session(entry.bot.get_cog("AdminPanel"), boss)
+    screen = V.ChannelScreen(session, "backup")
+    screen.pick._values = [NS(id=601)]
+    i = Inter(boss)
+    await screen._chosen(i)
+    check("the backup refuses a public channel", settings.channel_id("backup") is None and "Ordinary" in i.text, i.text)
+    screen.pick._values = [NS(id=600)]
+    i = Inter(boss)
+    await screen._chosen(i)
+    check("and takes a private one", settings.channel_id("backup") == 600)
+    await V.ChannelScreen(session, "backup")._reset(Inter(boss))
+    check("and can be turned off again", settings.channel_id("backup") is None)
+    switches = V.SwitchesScreen(session)
+    switches.pick._values = ["links"]
+    for want in (False, True):
+        await switches._chosen(Inter(boss))
+        check(f"a switch turns {'on' if want else 'off'}", settings.is_on("links") is want)
+    for view in (V.ChannelsScreen(session), V.ChannelScreen(session, "events"), switches, V.RoleMenusScreen(session),
+                 V.RoleMenuScreen(session, "servers"), V.RoleMenuScreen(session, "activities"), V.HealthScreen(session)):
+        view.to_components()
+        check(f"{type(view).__name__} fits", len(view.embed()) <= 6000)
+    ghoul = member(3, ids.GHOUL_ROLE_ID)
+    ghoul.guild = g
+    i = Inter(ghoul)
+    allowed = await V.SwitchesScreen(core.Session(session.panel, ghoul)).interaction_check(i)
+    check("changing settings needs an admin", allowed is False and i.said)
+
+    class R:
+        def __init__(self, rid, position=2, managed=False, **powers):
+            self.id, self.name, self.position, self.managed, self.guild = rid, "New", position, managed, g
+            self.permissions = discord.Permissions(**powers)
+
+        def is_default(self):
+            return False
+
+        def __ge__(self, other):
+            return self.position >= other.position
+
+    bad = [R(rid=ids.GHOUL_ROLE_ID), R(rid=ids.EVENT_MANAGER_ROLE_ID), R(rid=70, manage_messages=True),
+           R(rid=70, administrator=True), R(rid=70, managed=True), R(rid=70, position=99)]
+    check("no staff role can go on a menu", all(V.role_problem(r) for r in bad))
+    good = R(rid=71)
+    check("an ordinary role can", V.role_problem(good) is None)
+
+    before = O.activity_roles()
+    g.get_role.side_effect = lambda rid: good if rid == 71 else Role(rid)
+    menu = V.RoleMenuScreen(session, "activities")
+    menu.adding._values = [NS(id=71)]
+    i = Inter(boss, g)
+    i.client = entry.bot
+    with mock.patch.object(O.WelcomeSetup, "refresh_role_menus", mock.AsyncMock(return_value=True)):
+        await menu._add(i)
+    check("a role is added to the menu", O.activity_roles() == [*before, ("New", 71)])
+    check("and shown on it", any(c.custom_id == "roles_activity:71" for c in O.activity_menu().children))
+    with mock.patch.object(O, "_toggle_role", mock.AsyncMock()) as toggle:
+        await O.ActivityButton(71).callback(Inter(member(2)))
+        i = Inter(member(2))
+        await O.ActivityButton(ids.GHOUL_ROLE_ID).callback(i)
+        check("a button only gives what's on the menu", toggle.await_count == 1 and "any more" in i.text)
+    settings.set_role_menu("activities", before)
+    check("old menu buttons still have handlers",
+          any(isinstance(v, O.ActivityPingView) for v in entry.bot.persistent_views))
+
+
+async def report_checks():
+    from cogs import reports as Z
+    cog = entry.bot.get_cog("Reports")
+    msg = mock.MagicMock(spec=discord.Message)
+    msg.content, msg.created_at, msg.jump_url, msg.attachments = "rude", discord.utils.utcnow(), "https://j", []
+    msg.author = member(3)
+    home = settings.channel_id("reports")
+    g, channels = fake_guild(private=[home])
+
+    async def submit(guild, uid=2):
+        modal = Z.ReportModal(cog, msg)
+        modal.reason._value = "because"
+        i = Inter(member(uid), guild)
+        await modal.on_submit(i)
+        return i
+
+    i = await submit(g)
+    call = channels[home].send.call_args
+    check("a report reaches the staff channel", channels[home].send.await_count == 1 and "Staff have it" in i.text)
+    check("without pinging anyone", call.kwargs["allowed_mentions"].to_dict() == {"parse": []})
+    check("and says who and why", "<@2>" in str(call.kwargs["embed"].to_dict()) and "because" in str(call.kwargs["embed"].to_dict()))
+    open_g, open_channels = fake_guild(public=[home])
+    i = await submit(open_g)
+    check("a report never goes to a public channel", not open_channels[home].send.await_count and "message a mod" in i.text)
+    for _ in range(4):
+        await submit(g)
+    i = Inter(member(2), g)
+    await cog.report(i, msg)
+    check("too many reports are slowed down", "a lot of reports" in i.text)
+    for who, n in ((member(2), 0), (member(1, ids.GHOUL_ROLE_ID), 1)):
+        i = Inter(who, g)
+        i.message = NS(embeds=[discord.Embed(title="x")])
+        await Z.HandledButton().callback(i)
+        done = [k for _, k in i.said if "embed" in k]
+        check(f"handled button {'works for staff' if n else 'refuses members'}", len(done) == n)
+
+
+async def levelup_checks():
+    from cogs import levelups as L
+    from common import ffxiv, optout
+    check("the cap moves by itself", [ffxiv.cap_for(n) for n in (0, 90, 100, 101, 110)] == [100, 100, 100, 110, 110]
+          and ffxiv.cap_for(100, 110) == 110)
+    cog = entry.bot.get_cog("LevelUps")
+    storage.save_json(SCRATCH / "member_cards.json", {str(ids.GUILD_ID): {
+        str(u): {"char_id": str(u), "char_name": f"C{u}", "world": "W"} for u in (2, 3)}})
+    levels = {"2": {"WHM": 100, "BLU": 80, "BRD": 99}, "3": {"PLD": 90}}
+
+    async def profile(char_id, *_):
+        return {"JobsByRole": {"x": [(j, lv, None) for j, lv in levels[char_id].items()]}} if levels[char_id] else None
+
+    home = settings.channel_id("levelups")
+    g, channels = fake_guild(public=[home])
+    people = {2: member(2), 3: member(3)}
+    g.get_member.side_effect = people.get
+    send = channels[home].send
+    now = datetime(2027, 1, 1, 19, tzinfo=timezone.utc)
+
+    async def day(when):
+        state = cog._load()
+        await cog.check(state)
+        await cog.post(state, when)
+
+    with mock.patch.object(entry.bot.get_cog("MemberCards"), "_profile", profile), \
+            mock.patch.object(entry.bot, "get_guild", lambda _i: g), mock.patch.object(L, "BETWEEN_PAGES", 0):
+        await day(now)
+        check("the first look posts nothing", send.await_count == 0)
+        levels["2"]["BRD"] = 100
+        await day(now + timedelta(days=1))
+        text = send.call_args.kwargs["embed"].description if send.await_count else ""
+        check("a new max level is posted once, by name", send.await_count == 1 and "**user2**: BRD 100" in text
+              and "WHM" not in text and "BLU" not in text, text)
+        check("and pings nobody", send.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []} and "<@" not in text)
+        kept, levels["3"] = levels["3"], {}
+        await day(now + timedelta(days=2))
+        levels["3"] = {**kept, "PLD": 101}
+        await day(now + timedelta(days=3))
+        check("nobody at 100 is news once the cap is 110", send.await_count == 1 and cog._load()["cap"] == 110)
+        levels["3"]["PLD"] = 110
+        levels["2"].update({f"J{n}": 110 for n in range(7)})
+        await day(now + timedelta(days=4))
+        check("launch week is held for the weekly post", send.await_count == 1 and len(cog._load()["waiting"]) == 8)
+        await day(now + timedelta(days=9))
+        text = send.call_args.kwargs["embed"].description
+        check("then everyone is in one post", send.await_count == 2 and "PLD 110" in text and "and 3 more" in text, text)
+        optout.toggle("levelups", 3)
+        levels["3"]["WAR"] = 110
+        await day(now + timedelta(days=20))
+        check("an opt-out is respected", send.await_count == 2)
+
+
+async def profile_checks():
+    cog = entry.bot.get_cog("Profile")
+    from cogs import onboarding as O
+    who = member(2, O.THEY_THEM_ID)
+    who.colour, who.joined_at, who.guild.id = discord.Colour(0), discord.utils.utcnow(), ids.GUILD_ID
+    who.display_avatar.url = "https://a"
+    i = Inter(who)
+    await cog.show(i, who)
+    check("a profile only opens in bot-commands", f"<#{ids.BOT_COMMANDS_CHANNEL_ID}>" in i.text and len(i.said) == 1)
+    with mock.patch.object(entry.bot.get_cog("MemberCards"), "_profile", mock.AsyncMock(return_value=None)):
+        i = Inter(who, channel_id=ids.BOT_COMMANDS_CHANNEL_ID)
+        await cog.show(i, who)
+    shown = str(i.said[-1][1]["embed"].to_dict())
+    check("it shows pronouns and the character, even with the Lodestone down",
+          "They/Them" in shown and "C2 (W)" in shown, shown)
+    check("and leaves birthdays out", "irthday" not in shown)
+
+
+async def alert_checks():
+    from common.alerts import collector
+    cog = entry.bot.get_cog("Alerts")
+    home = settings.channel_id("alerts")
+    g, channels = fake_guild(private=[home])
+    collector.waiting.clear()
+    test = logging.getLogger("cozy.test")
+    test.propagate = False
+    test.addHandler(collector)
+    hook = "https://discord.com/api/webhooks/123/" + "s3cret" * 5
+    for n in range(3):
+        test.error("broke on %s", f"{n} {hook}")
+    with mock.patch.object(entry.bot, "get_guild", lambda _i: g):
+        await cog.tell_staff.coro(cog)
+        await cog.tell_staff.coro(cog)
+        test.error("broke on %s", "4")
+        await cog.tell_staff.coro(cog)
+    send = channels[home].send
+    text = str(send.call_args.kwargs["embed"].to_dict()) if send.await_count else ""
+    check("an error is told to staff once", send.await_count == 1 and "3 times" in text, text)
+    check("with secrets hidden", "s3cret" not in text and "[hidden]" in text)
+    collector.waiting.clear()
+
+
+async def weekly_backup_checks():
+    cog = entry.bot.get_cog("Backup")
+    now = datetime(2027, 1, 1, tzinfo=timezone.utc)
+    g, channels = fake_guild(private=[600])
+    with mock.patch.object(entry.bot, "get_guild", lambda _i: g):
+        check("no channel, no weekly copy", await cog.weekly_copy(now) is False)
+        settings.set_channel("backup", 600)
+        check("a private channel gets one", await cog.weekly_copy(now) and channels[600].send.await_count >= 1)
+        check("and not again for a week", await cog.weekly_copy(now + timedelta(days=6)) is False)
+    g, channels = fake_guild(public=[600])
+    with mock.patch.object(entry.bot, "get_guild", lambda _i: g):
+        check("nothing if the channel was opened up", await cog.weekly_copy(now + timedelta(days=8)) is False
+              and not channels[600].send.await_count)
+    settings.set_channel("backup", None)
+
+
+async def new_job_checks():
+    cards = entry.bot.get_cog("MemberCards")
+    jobs = {"Tank": [("BAS", 110, None), ("PLD", 100, None)], "Other": [("NEW", 3, None)]}
+    base = cards._parse("1", "<html></html>", None)
+    base["JobsByRole"] = jobs
+    file = await cards._card_file(base)
+    check("a card draws with a job nobody has heard of", Image.open(file.fp).size[0] > 100)
+
+
 async def backup_checks():
     from cogs import backup as K
     (SCRATCH / "pets").mkdir(exist_ok=True)
@@ -703,7 +956,9 @@ async def main():
     print("     commands:", " ".join(sorted(c.name for c in commands_)))
     for part in (undefined_names, storage_checks, image_checks, lines_checks, xfix_checks, mod_checks,
                  birthday_checks, event_checks, role_checks, panel_checks, permission_checks,
-                 ship_checks, wall_checks, event_create_checks, panel_event_checks, backup_checks, misc_checks):
+                 ship_checks, wall_checks, event_create_checks, panel_event_checks, settings_checks,
+                 report_checks, levelup_checks, profile_checks, alert_checks, weekly_backup_checks, new_job_checks,
+                 backup_checks, misc_checks):
         try:
             result = part()
             if asyncio.iscoroutine(result):

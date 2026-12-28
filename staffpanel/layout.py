@@ -5,6 +5,7 @@ from __future__ import annotations
 import discord
 from discord import app_commands
 
+from staffpanel import settings_screens
 from staffpanel.core import (
     Action,
     Pick,
@@ -22,6 +23,7 @@ from staffpanel.lines_editor import (
     _flow_lines,
 )
 
+_FLOWS.update(settings_screens.FLOWS)
 _FLOWS.update({
     "lines": _flow_lines,
     "avatar_add": _flow_avatar_add,
@@ -95,6 +97,16 @@ def _sections() -> tuple[Section, ...]:
                    blurb="A copy of everything Mittens remembers, photos included. Only you see it."),
             Action("Repost pet panel", "🐾", "admin", "petpanel",
                    blurb="Put the pet panel back at the bottom of the pet channel — after a purge, mostly."),
+        )),
+        Section("Settings and Health", "⚙️", (
+            Action("Health check", "🩺", "staff", opens="health",
+                   blurb="Is everything working? Backups, errors, anything that has stopped."),
+            Action("Channels", "📍", "admin", opens="channels",
+                   blurb="Where Mittens posts things: reports, birthdays, resets, the weekly backup."),
+            Action("On and off", "🎚️", "admin", opens="switches",
+                   blurb="Turn a feature off for a while, or back on."),
+            Action("Role menus", "🏷️", "admin", opens="role_menus",
+                   blurb="Add or remove a server or activity role in get-roles."),
         )),
         Section("Birthdays", "🎂", (
             Action("Birthday List", "📋", "admin", "birthday check",

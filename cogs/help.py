@@ -87,6 +87,7 @@ class Help(commands.Cog):
                 "`/resets next` — when the daily and weekly resets land\n"
                 "`!register` — link your Lodestone character and get a card\n"
                 "`!whoami` — show your card again\n"
+                "`/profile` — someone's character, pets and pronouns on one card\n"
                 "*(those last two start with `!`, not `/`)*"
             ),
             inline=False,
@@ -136,8 +137,16 @@ class Help(commands.Cog):
                 "• X, Twitter and Instagram links reposted so the embeds actually work.\n"
                 f"• Reaction roles in <#{GET_ROLES_CHANNEL_ID}> — pronouns, DMs, and pings.\n"
                 "• Status ideas, now and then: staff can have recent public chat sent to "
-                "OpenAI to suggest what she says. `/status_optout` leaves yours out."
+                "OpenAI to suggest what she says. `/status_optout` leaves yours out.\n"
+                "• Max-level posts for registered characters, once a week at most. "
+                "`/levelup_optout` leaves yours out."
             ),
+            inline=False,
+        )
+
+        embed.add_field(
+            name="🚩 Something wrong?",
+            value="Right-click a message → **Apps** → **Report to staff**. Only staff see it.",
             inline=False,
         )
 

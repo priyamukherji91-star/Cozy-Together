@@ -17,6 +17,7 @@ from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from common import storage
+from common.ffxiv import level_cap
 
 LOG = logging.getLogger(__name__)
 
@@ -73,6 +74,8 @@ _JOB: dict[str, tuple[str, str]] = {
     "Black Mage / Thaumaturge":  ("BLM", "Magic Ranged"),
     "Summoner / Arcanist":       ("SMN", "Magic Ranged"),
     "Red Mage":                  ("RDM", "Magic Ranged"),
+    "Bastion":                   ("BAS", "Tank"),          # Evercold
+    "Zephyr":                    ("ZEP", "Phys Ranged"),   # Evercold
     "Pictomancer":               ("PCT", "Magic Ranged"),
     "Blue Mage (Limited Job)":   ("BLU", "Magic Ranged"),
     "Carpenter":                 ("CRP", "Crafter"),
@@ -87,7 +90,7 @@ _JOB: dict[str, tuple[str, str]] = {
     "Botanist":                  ("BTN", "Gatherer"),
     "Fisher":                    ("FSH", "Gatherer"),
 }
-_ROLE_ORDER = ["Tank", "Healer", "Melee", "Phys Ranged", "Magic Ranged", "Crafter", "Gatherer"]
+_ROLE_ORDER = ["Tank", "Healer", "Melee", "Phys Ranged", "Magic Ranged", "Crafter", "Gatherer", "Other"]
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -310,11 +313,14 @@ class MemberCards(commands.Cog):
                 lvl = int(li.get_text(strip=True))
             except ValueError:
                 lvl = 0
-            info = _JOB.get(tooltip)
-            if not info:
+            display = tooltip.split(" / ")[0].split(" (")[0].strip()
+            if not display:
                 continue
-            abbr, role = info
-            display = tooltip.split(" / ")[0].split(" (")[0]
+            # By full name, then by the job's own name, so a job this list has
+            # never heard of still shows up instead of silently vanishing.
+            abbr, role = (
+                _JOB.get(tooltip) or _JOB.get(display) or (display.replace(" ", "")[:3].upper(), "Other")
+            )
             if src:
                 icon_map[src] = (display, abbr, role)
             if role in jobs_by_role:
@@ -402,6 +408,7 @@ class MemberCards(commands.Cog):
         nameday      = char.get("Nameday", "?")
         portrait_url = char.get("Portrait")
 
+        cap = level_cap(max((lvl for jobs in jobs_by_role.values() for _, lvl, _ in jobs), default=0))
         accent = GC_COLORS.get(gc_name, _ACCENT_DEFAULT)
         f      = self._f
 
@@ -480,7 +487,7 @@ class MemberCards(commands.Cog):
                     except Exception:
                         pass
 
-                if lvl >= 100:
+                if lvl >= cap:
                     draw.rectangle(
                         [(jx - 1, JY + 2), (jx + ICON_S, JY + ICON_S + 3)],
                         outline=_GOLD, width=2,
@@ -490,7 +497,7 @@ class MemberCards(commands.Cog):
                 draw.text((tx, JY + 3),  abbr,    font=f("bold", 11), fill=_TEXT)
                 lvl_str = str(lvl) if lvl > 0 else "—"
                 draw.text((tx, JY + 16), lvl_str, font=f("reg",  11),
-                          fill=_GOLD if lvl >= 100 else _MUTED)
+                          fill=_GOLD if lvl >= cap else _MUTED)
 
                 jx += TILE_W
                 if i < len(jobs) - 1 and jx + TILE_W > TX + RCW:

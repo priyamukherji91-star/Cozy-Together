@@ -23,6 +23,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from common import alerts
+
 try:
     from dotenv import load_dotenv  # type: ignore
 except Exception:
@@ -50,6 +52,7 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
 log = logging.getLogger("cozy.bot")
+alerts.install()
 
 # ──────────────────────────────────────────────────────────────
 # Intents / Bot

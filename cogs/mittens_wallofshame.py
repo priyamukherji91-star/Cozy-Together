@@ -5,12 +5,11 @@ import re
 import textwrap
 import discord
 
-from common import lines, permissions
+from common import lines, permissions, settings
 from discord.ext import commands
 from discord import app_commands
 
 # ── CONFIG ─────────────────────────────────────────────────────────
-WALL_CHANNEL_ID = 1426306248042614906   # wall-of-shame
 WALL_CHANNEL_NAME = "wall-of-shame"     # fallback by name
 
 LOG = logging.getLogger(__name__)
@@ -78,7 +77,7 @@ def can_read(member: discord.Member, channel: discord.TextChannel | discord.Thre
 
 def pick_wall_channel(guild: discord.Guild) -> discord.TextChannel | None:
     """Find wall-of-shame channel by ID or name."""
-    ch = guild.get_channel(WALL_CHANNEL_ID)
+    ch = guild.get_channel(settings.channel_id("wall"))
     if isinstance(ch, discord.TextChannel):
         return ch
     for c in guild.text_channels:
@@ -131,7 +130,7 @@ async def send_to_wall(
     """Send the selected message to #wall-of-shame."""
     channel = pick_wall_channel(guild)
     if not channel:
-        raise RuntimeError(f"Can't find #{WALL_CHANNEL_NAME}. Check WALL_CHANNEL_ID.")
+        raise RuntimeError(f"Can't find #{WALL_CHANNEL_NAME}. An admin can pick it in the staff panel's settings.")
     footer = (custom_footer or random_taunt(target.author.display_name)).strip()
     embed = build_embed(target, footer, reporter_name=reporter_name)
 

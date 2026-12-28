@@ -146,3 +146,8 @@ All hardcoded in `cogs/events.py`:
   already unfurls the cover image, so attaching it again would show it twice.
 - Reminders are **not** in-memory timers: a `tasks.loop` re-reads events from Discord
   each minute and records what it has sent in the JSON ledger, so restarts are safe.
+
+## Pinging an activity role
+
+After an event is made, whoever made it is offered a menu to ping one activity role.
+It goes to the activity ping channel, never #general, and it's optional.

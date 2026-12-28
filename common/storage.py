@@ -43,6 +43,10 @@ _unreadable: set[str] = set()
 _READ_TRIES = 3
 
 
+def unreadable() -> list[str]:
+    return sorted(_unreadable)
+
+
 def is_unreadable(path: PathLike) -> bool:
     return str(path) in _unreadable
 
