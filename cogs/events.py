@@ -237,6 +237,17 @@ def _format_reminder(template: str, event_name: str, event_link: str, thread_url
     ).rstrip()
 
 
+class EventProblem(Exception):
+    """Why it couldn't be done, worded for whoever asked."""
+
+
+NOT_ANNOUNCED = "I couldn't post the announcement. The event and its thread are live."
+
+
+def ping_text(name: str, start_unix: int, link: str) -> str:
+    return f"**{name}** starts <t:{start_unix}:F> (<t:{start_unix}:R>)\n{link}"
+
+
 # ──────────────────────────────────────────────────────────────
 # Popup form (modal)
 # ──────────────────────────────────────────────────────────────
@@ -341,7 +352,7 @@ class PingRoleView(discord.ui.View):
         super().__init__(timeout=600)
         from cogs.onboarding import activity_roles  # noqa: PLC0415
 
-        self.text = f"**{name}** starts <t:{start_unix}:F> (<t:{start_unix}:R>)\n{link}"
+        self.text = ping_text(name, start_unix, link)
         self.pick = discord.ui.Select(
             placeholder="Ping an activity role (optional)",
             options=[
@@ -353,25 +364,35 @@ class PingRoleView(discord.ui.View):
         self.add_item(self.pick)
 
     async def _ping(self, interaction: discord.Interaction) -> None:
-        role = interaction.guild.get_role(int(self.pick.values[0]))
-        channel = interaction.guild.get_channel(settings.channel_id("activity_pings"))
-        if role is None or channel is None:
-            return await _say(interaction, "I can't find that role or the activity ping channel.")
-        if not role.mentionable and not channel.permissions_for(interaction.guild.me).mention_everyone:
-            return await _say(
-                interaction,
-                f"I'm not allowed to ping that role. I need **Mention All Roles** in {channel.mention}.",
-            )
+        try:
+            role, channel = ping_target(interaction.guild, int(self.pick.values[0]))
+        except EventProblem as exc:
+            return await _say(interaction, str(exc))
         self.stop()
         await interaction.response.edit_message(view=None)
         try:
-            await channel.send(
-                f"{role.mention} {self.text}", allowed_mentions=discord.AllowedMentions(roles=[role])
-            )
-        except discord.HTTPException:
-            LOG.exception("could not ping an activity role")
-            return await _say(interaction, f"I couldn't post in {channel.mention}, so nobody was pinged.")
+            await ping_role(role, channel, self.text)
+        except EventProblem as exc:
+            return await _say(interaction, str(exc))
         await _say(interaction, f"Pinged **{role.name}** in {channel.mention}.")
+
+
+def ping_target(guild: discord.Guild, role_id: int) -> tuple[discord.Role, discord.TextChannel]:
+    role = guild.get_role(role_id)
+    channel = guild.get_channel(settings.channel_id("activity_pings"))
+    if role is None or channel is None:
+        raise EventProblem("I can't find that role or the activity ping channel.")
+    if not role.mentionable and not channel.permissions_for(guild.me).mention_everyone:
+        raise EventProblem(f"I'm not allowed to ping that role. I need **Mention All Roles** in {channel.mention}.")
+    return role, channel
+
+
+async def ping_role(role: discord.Role, channel: discord.TextChannel, text: str) -> None:
+    try:
+        await channel.send(f"{role.mention} {text}", allowed_mentions=discord.AllowedMentions(roles=[role]))
+    except discord.HTTPException as exc:
+        LOG.exception("could not ping an activity role")
+        raise EventProblem(f"I couldn't post in {channel.mention}, so nobody was pinged.") from exc
 
 
 class CancelEventView(discord.ui.View):
@@ -465,42 +486,13 @@ class EventsCog(commands.Cog):
         if guild is None:
             return await interaction.followup.send("Guild only.", ephemeral=True)
 
-        # ── Validate inputs ────────────────────────────────────
         name = modal.name.value.strip()
-        description = modal.description.value.strip()
-        if not name:
-            return await interaction.followup.send("The event needs a name.", ephemeral=True)
-
         try:
-            start_utc = _parse_start_utc(modal.date.value, modal.time.value)
+            start = _parse_start_utc(modal.date.value, modal.time.value)
             duration = _parse_duration(modal.duration.value)
         except (ValueError, RuntimeError) as exc:
             return await interaction.followup.send(str(exc), ephemeral=True)
 
-        now = datetime.now(timezone.utc)
-        if start_utc <= now:
-            return await interaction.followup.send(
-                "That start time (UK time) is in the past. Pick a future date/time.",
-                ephemeral=True,
-            )
-        end_utc = start_utc + timedelta(minutes=duration)
-        start_unix = int(start_utc.timestamp())
-
-        # ── Resolve channels ───────────────────────────────────
-        forum = guild.get_channel(settings.channel_id("event_forum"))
-        general = guild.get_channel(settings.channel_id("events"))
-        if not isinstance(forum, discord.ForumChannel):
-            return await interaction.followup.send(
-                "The events forum channel is missing or isn't a forum. An admin can pick one in the staff panel's settings.",
-                ephemeral=True,
-            )
-        if not isinstance(general, (discord.TextChannel, discord.Thread)):
-            return await interaction.followup.send(
-                "The announcement channel is missing. An admin can pick one in the staff panel's settings.",
-                ephemeral=True,
-            )
-
-        # ── Read the cover image once (reused for event/forum/announcement) ──
         image_bytes: Optional[bytes] = None
         image_name: Optional[str] = None
         if modal.image is not None:
@@ -510,27 +502,68 @@ class EventsCog(commands.Cog):
             except discord.HTTPException:
                 LOG.warning("Could not download the attached image; continuing without it.")
 
+        try:
+            event, thread_link, announced = await self.make(
+                guild, name, modal.description.value.strip(), start, start + timedelta(minutes=duration),
+                image_bytes, image_name,
+            )
+        except EventProblem as exc:
+            return await interaction.followup.send(str(exc), ephemeral=True)
+
+        event_link = _event_url(guild.id, event.id)
+        summary = f"Done. 🐾\n• Event: {event_link}\n• Thread: {thread_link}"
+        if not announced:
+            summary += f"\n\n⚠️ {NOT_ANNOUNCED}"
+        await interaction.followup.send(
+            summary + "\n\nWant to ping people who signed up for this kind of thing?",
+            view=PingRoleView(name, int(start.timestamp()), event_link), ephemeral=True,
+        )
+
+    async def make(
+        self, guild: discord.Guild, name: str, description: str, start: datetime, end: datetime,
+        image_bytes: Optional[bytes] = None, image_name: Optional[str] = None,
+    ) -> tuple[discord.ScheduledEvent, str, bool]:
+        """The event, its thread and the announcement, for `/event` and the
+        website alike. Returns the event, the thread's link, and whether it could
+        be announced. Raises EventProblem when there is no event."""
+        if not name:
+            raise EventProblem("The event needs a name.")
+        if start <= datetime.now(timezone.utc):
+            raise EventProblem("That start time is in the past. Pick a future date/time.")
+        start_unix = int(start.timestamp())
+
+        # ── Resolve channels ───────────────────────────────────
+        forum = guild.get_channel(settings.channel_id("event_forum"))
+        general = guild.get_channel(settings.channel_id("events"))
+        if not isinstance(forum, discord.ForumChannel):
+            raise EventProblem(
+                "The events forum channel is missing or isn't a forum. An admin can pick one in the admin panel's settings."
+            )
+        if not isinstance(general, (discord.TextChannel, discord.Thread)):
+            raise EventProblem(
+                "The announcement channel is missing. An admin can pick one in the admin panel's settings."
+            )
+
         # ── Step 1: native scheduled event (external) ──────────
         try:
             scheduled_event = await guild.create_scheduled_event(
                 name=name,
                 description=description[:EVENT_DESC_MAX],
-                start_time=start_utc,
-                end_time=end_utc,
+                start_time=start,
+                end_time=end,
                 entity_type=discord.EntityType.external,
                 privacy_level=discord.PrivacyLevel.guild_only,
                 location="See forum thread 👇",  # placeholder; updated on the edit pass
                 image=image_bytes if image_bytes is not None else MISSING,
             )
         except discord.Forbidden:
-            return await interaction.followup.send(
-                "I can't create scheduled events here. I need the **Manage Events** permission.",
-                ephemeral=True,
+            raise EventProblem(
+                "I can't create scheduled events here. I need the **Manage Events** permission."
             )
         except discord.HTTPException as exc:
             LOG.exception("create_scheduled_event failed")
-            return await interaction.followup.send(
-                f"Discord rejected the event: {exc.text or exc}", ephemeral=True
+            raise EventProblem(
+                f"Discord rejected the event: {exc.text or exc}"
             )
 
         event_link = _event_url(guild.id, scheduled_event.id)
@@ -550,18 +583,16 @@ class EventsCog(commands.Cog):
             thread = created.thread
         except discord.Forbidden:
             await self._safe_delete_event(scheduled_event)
-            return await interaction.followup.send(
+            raise EventProblem(
                 "I can't post in the events forum. I need **Create Posts** (Send Messages) "
-                "and **Send Messages in Threads** there. The scheduled event was rolled back.",
-                ephemeral=True,
+                "and **Send Messages in Threads** there. The scheduled event was rolled back."
             )
         except discord.HTTPException as exc:
             await self._safe_delete_event(scheduled_event)
             LOG.exception("forum create_thread failed")
-            return await interaction.followup.send(
+            raise EventProblem(
                 f"Discord rejected the forum post: {exc.text or exc}. "
-                "The scheduled event was rolled back.",
-                ephemeral=True,
+                "The scheduled event was rolled back."
             )
 
         thread_link = thread.jump_url
@@ -619,18 +650,7 @@ class EventsCog(commands.Cog):
         except discord.HTTPException:
             announced = False
             LOG.exception("Announcement send failed")
-
-        # ── Report back to the creator ─────────────────────────
-        summary = f"Done. 🐾\n• Event: {event_link}\n• Thread: {thread_link}"
-        if not announced:
-            summary += (
-                f"\n\n⚠️ I couldn't post the announcement in {general.mention} "
-                "(missing **Send Messages** / **Embed Links** there). The event and thread are live."
-            )
-        await interaction.followup.send(
-            summary + "\n\nWant to ping people who signed up for this kind of thing?",
-            view=PingRoleView(name, start_unix, event_link), ephemeral=True,
-        )
+        return scheduled_event, thread_link, announced
 
     # ──────────────────────────────────────────────────────────
     # /event_edit, /event_cancel, /event_repeat
@@ -737,12 +757,23 @@ class EventsCog(commands.Cog):
         except (ValueError, RuntimeError) as exc:
             return await _say(interaction, str(exc))
 
+        try:
+            await self.change(guild, ev, name, description, start, length)
+        except EventProblem as exc:
+            return await _say(interaction, str(exc))
+        await _say(interaction, f"Changed. 🐾\n{_event_url(guild.id, ev.id)}")
+
+    async def change(
+        self, guild: discord.Guild, ev: discord.ScheduledEvent, name: str, description: str,
+        start: datetime, length: Optional[timedelta],
+    ) -> bool:
+        """Saves it and tells people if it moved, which is what it returns."""
         # The form shows whole minutes, so compare whole minutes.
         moved = start != ev.start_time.replace(second=0, microsecond=0)
         if not moved:
             start = ev.start_time
         elif start <= datetime.now(timezone.utc):
-            return await _say(interaction, "That start time (UK time) is in the past.")
+            raise EventProblem("That start time is in the past.")
         if length is None and ev.end_time is not None:
             length = ev.end_time - ev.start_time
 
@@ -758,7 +789,7 @@ class EventsCog(commands.Cog):
             await ev.edit(**changes)
         except discord.HTTPException as exc:
             LOG.exception("event edit failed")
-            return await _say(interaction, f"Discord rejected the change: {exc.text or exc}")
+            raise EventProblem(f"Discord rejected the change: {exc.text or exc}") from exc
 
         if moved:       # a reminder already sent was for the old time
             async with self._state_lock:
@@ -778,7 +809,7 @@ class EventsCog(commands.Cog):
                 guild, thread,
                 f"🗓️ **{name}** has moved to <t:{unix}:F> (<t:{unix}:R>).\n{_event_url(guild.id, ev.id)}",
             )
-        await _say(interaction, f"Changed. 🐾\n{_event_url(guild.id, ev.id)}")
+        return moved
 
     async def _refresh_thread(self, thread: discord.Thread, name: str, content: str) -> None:
         try:
@@ -814,20 +845,24 @@ class EventsCog(commands.Cog):
         ev = await self._find_event(guild, str(event_id), fresh=True)
         if ev is None:
             return await interaction.edit_original_response(content="That event has started, or it's gone.")
+        try:
+            await self.call_off(guild, ev)
+        except EventProblem as exc:
+            return await interaction.edit_original_response(content=str(exc))
+        await interaction.edit_original_response(content=f"**{ev.name}** is cancelled. 🐾")
+
+    async def call_off(self, guild: discord.Guild, ev: discord.ScheduledEvent) -> None:
         async with self._state_lock:
             url = self._thread_for(ev, self._load_state()["threads"])
         try:
             await ev.cancel()
         except discord.HTTPException as exc:
             LOG.exception("event cancel failed")
-            return await interaction.edit_original_response(
-                content=f"Discord wouldn't cancel it: {exc.text or exc}"
-            )
+            raise EventProblem(f"Discord wouldn't cancel it: {exc.text or exc}") from exc
         await self._tell(
             guild, await self._thread_of(guild, url),
             f"❌ **{ev.name}** on <t:{int(ev.start_time.timestamp())}:F> has been cancelled.",
         )
-        await interaction.edit_original_response(content=f"**{ev.name}** is cancelled. 🐾")
 
     @app_commands.command(name="event_repeat", description="Copy an upcoming event to the weeks after it.")
     @app_commands.describe(
@@ -851,6 +886,22 @@ class EventsCog(commands.Cog):
         if ev is None:
             return await _say(interaction, "I can't find that one. Pick an upcoming event from the list.")
 
+        dates, problem = await self.repeat(guild, ev, every.value, times)
+        trouble = f"\n⚠️ Then Discord stopped me: {problem}" if problem else ""
+        if not dates:
+            return await _say(interaction, f"No repeats were added.{trouble}")
+        listed = "\n".join(f"• <t:{unix}:F>" for unix in dates)
+        await _say(
+            interaction,
+            f"Added {len(dates)}. Each one is its own event, so you can edit or cancel "
+            f"them separately.\n{listed}{trouble}",
+        )
+
+    async def repeat(
+        self, guild: discord.Guild, ev: discord.ScheduledEvent, weeks: int, times: int
+    ) -> tuple[List[int], str]:
+        """Copies it to the weeks after, and says so. Returns when they are, and
+        what stopped it if Discord did."""
         cover = MISSING
         if ev.cover_image is not None:
             try:
@@ -867,7 +918,7 @@ class EventsCog(commands.Cog):
         dates: List[int] = []
         problem = ""
         for n in range(1, times + 1):
-            start = _weeks_later(ev.start_time, every.value * n)
+            start = _weeks_later(ev.start_time, weeks * n)
             try:
                 copy = await guild.create_scheduled_event(
                     name=ev.name,
@@ -881,7 +932,7 @@ class EventsCog(commands.Cog):
                 )
             except discord.HTTPException as exc:
                 LOG.exception("event repeat failed")
-                problem = f"\n⚠️ Then Discord stopped me: {exc.text or exc}"
+                problem = str(exc.text or exc)
                 break
             dates.append(int(start.timestamp()))
             if url:     # they share the original's thread
@@ -890,17 +941,12 @@ class EventsCog(commands.Cog):
                     state["threads"][str(copy.id)] = url
                     self._save_state(state)
 
-        if not dates:
-            return await _say(interaction, f"No repeats were added.{problem}")
-        listed = "\n".join(f"• <t:{unix}:F>" for unix in dates)
-        await self._tell(
-            guild, await self._thread_of(guild, url), f"🔁 **{ev.name}** will be back:\n{listed}"
-        )
-        await _say(
-            interaction,
-            f"Added {len(dates)}. Each one is its own event, so you can edit or cancel "
-            f"them separately.\n{listed}{problem}",
-        )
+        if dates:
+            listed = "\n".join(f"• <t:{unix}:F>" for unix in dates)
+            await self._tell(
+                guild, await self._thread_of(guild, url), f"🔁 **{ev.name}** will be back:\n{listed}"
+            )
+        return dates, problem
 
     # ──────────────────────────────────────────────────────────
     # Small helpers

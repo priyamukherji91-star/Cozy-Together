@@ -115,6 +115,16 @@ def set_role_menu(key: str, rows: list[tuple[str, int]]) -> bool:
     return _put("role_menus", key, [list(row) for row in rows])
 
 
+def staff_output(guild: discord.Guild) -> Optional[discord.TextChannel]:
+    """Where a test or a list for staff goes: the staff panel's channel, or the
+    command channel once that one is gone."""
+    for cid in (ids.PANEL_CHANNEL_ID, ids.ADMIN_COMMAND_CHANNEL_ID):
+        channel = guild.get_channel(cid)
+        if isinstance(channel, discord.TextChannel) and channel.permissions_for(guild.me).send_messages:
+            return channel
+    return None
+
+
 # ── is a channel fit for what it's used for ──────────────────────────────────
 
 def members_can_see(channel: discord.abc.GuildChannel) -> bool:

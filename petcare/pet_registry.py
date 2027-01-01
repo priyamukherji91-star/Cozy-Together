@@ -551,6 +551,28 @@ def save_profile(
         return pet
 
 
+def give_pet(guild_id: int, pet_id: str, owner_id: int) -> Pet:
+    """Make somebody else its owner. From the admin panel only, for a pet
+    registered by the wrong person or left behind by one who went."""
+    with _WRITE_LOCK:
+        data = _load()
+        raw = data.get(str(guild_id), {}).get(pet_id)
+        if raw is None:
+            raise PetError("That pet isn't registered any more.")
+        theirs = [p for p in pets_of(guild_id, owner_id) if p.pet_id != pet_id]
+        if len(theirs) >= MAX_PETS_PER_OWNER:
+            raise PetError(f"They already have {MAX_PETS_PER_OWNER} pets, which is the most.")
+        if any(p.name.casefold() == str(raw.get("name", "")).casefold() for p in theirs):
+            raise PetError("They already have a pet with that name.")
+        raw["owner_id"] = owner_id
+        if not _save(data):
+            raise PetError("I couldn't save that. Try again in a moment.")
+        pet = _to_pet(guild_id, pet_id, raw)
+        if pet is None:
+            raise PetError("That pet's record is damaged.")
+        return pet
+
+
 def remove_pet(guild_id: int, pet_id: str) -> Pet | None:
     with _WRITE_LOCK:
         return _remove_pet_locked(guild_id, pet_id)

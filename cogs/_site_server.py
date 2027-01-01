@@ -65,13 +65,13 @@ def picture(bot: Any, guild: Any) -> dict[str, Any]:
             for group, c in _text_channels(guild)
         ],
         "settings": {
-            # The forum is picked in Discord: the page only lists text channels.
             "all": [
-                {"key": s.key, "label": s.label, "kind": "channel", "value": str(settings.channel_id(s.key) or 0),
+                {"key": s.key, "label": s.label, "about": s.about, "kind": "forum" if s.forum else "channel", "value": str(settings.channel_id(s.key) or 0),
                  "changed": settings.is_changed(s.key)}
-                for s in settings.CHANNELS if not s.forum
+                for s in settings.CHANNELS
             ],
             "roles": [],
+            "forums": [{"id": str(c.id), "name": c.name} for c in guild.forums],
         },
         "switches": [
             {"key": s.key, "group": "What Mittens does", "label": s.label, "about": "", "on": settings.is_on(s.key), "until": 0}
@@ -108,7 +108,10 @@ async def do(bot: Any, guild: Any, job: dict[str, Any]) -> str:
         return _switch(job)
     if kind == "status_ideas":
         return await _think(bot, guild)
-    if str(job.get("post")) != "tickets":
+    if job.get("post") in ("pets", "doors"):
+        from cogs import _site_setup  # noqa: PLC0415  (it needs this one)
+        return await _site_setup.post_again(bot, guild, job)
+    if job.get("post") != "tickets":
         raise Oops("I don't have that one.")
     return await _tickets(bot).post_button()
 
@@ -181,7 +184,7 @@ def _lines(job: dict[str, Any]) -> str:
 
 
 async def _setting(bot: Any, guild: Any, job: dict[str, Any]) -> str:
-    setting = next((s for s in settings.CHANNELS if s.key == job.get("setting") and not s.forum), None)
+    setting = next((s for s in settings.CHANNELS if s.key == job.get("setting")), None)
     if setting is None:
         raise Oops("That setting isn't there any more.")
     value: Optional[int] = None

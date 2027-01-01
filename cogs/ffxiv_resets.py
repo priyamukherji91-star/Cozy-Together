@@ -25,7 +25,6 @@ LEGACY_STATE_PATH = Path("/data/ffxiv_resets.json")
 
 # Cozy: default channel for daily/weekly posts
 DEFAULT_CHANNEL_ID = ids.GENERAL_CHANNEL_ID
-TEST_CHANNEL_ID = ids.PANEL_CHANNEL_ID
 
 # DST-proof schedule: anchor to UTC, not local time
 # FFXIV Daily Reset: 15:00 UTC
@@ -382,14 +381,12 @@ class FFXIVResets(commands.Cog):
             title = "🗓️ Weekly Reset (FFXIV)"
             body = lines.pick("resets.weekly")
 
-        await self._post_embed(
-            interaction.guild,
-            title=title,
-            body=body,
-            channel_id=TEST_CHANNEL_ID,
-        )
+        channel = settings.staff_output(interaction.guild)
+        if channel is None:
+            return await interaction.response.send_message("I can't find a staff channel to send it to.", ephemeral=True)
+        await self._post_embed(interaction.guild, title=title, body=body, channel_id=channel.id)
         await interaction.response.send_message(
-            f"Sent a random {kind.value} reset test to <#{TEST_CHANNEL_ID}>.",
+            f"Sent a random {kind.value} reset test to {channel.mention}.",
             ephemeral=True,
         )
 
