@@ -952,6 +952,101 @@ async def misc_checks():
         check(f"status opt-out toggles to {want}", storage.load_json(Q.OPTOUT_PATH) == want)
 
 
+async def website_checks():
+    from cogs import _site, _site_people as P, _site_server as S, support_tickets as T
+    site, tickets = entry.bot.get_cog("Website"), entry.bot.get_cog("SupportTickets")
+    g, channels = fake_guild(private=[ids.ADMIN_COMMAND_CHANNEL_ID], public=[ids.TICKET_CHANNEL_ID])
+    g.owner_id, g.chunked, g.name = 999, True, "Test"
+    ghoul, plain, high = member(61, ids.GHOUL_ROLE_ID, rank=5), member(62, rank=1), member(63, ids.MAMA_CAT_ROLE_ID, rank=9)
+    owner, boss = member(ids.OWNER_USER_ID, ids.GHOUL_ROLE_ID, rank=5), member(999, rank=20)
+    folk = {m.id: m for m in (ghoul, plain, high, owner, boss)}
+    for m in folk.values():
+        m.guild = g
+    g.get_member.side_effect = folk.get
+    sent, answers = [], {}
+
+    async def post(path, **what):
+        sent.append((path, what))
+        return answers.get(path, {})
+
+    async def run(kind, by=ghoul, **more):
+        jid = f"job{len(sent)}-{kind}-{by.id}-{sorted(more.items())}"
+        await site.work(g, [{"id": jid, "kind": kind, "by": str(by.id), **more}])
+        return site._results.pop(jid)
+
+    with mock.patch.object(_site, "TOKEN", ""), mock.patch.object(site, "sync", mock.AsyncMock()) as sync:
+        await site.poll.coro(site)
+        check("without a token the website is left alone", sync.await_count == 0)
+    with mock.patch.object(_site, "TOKEN", "t"), mock.patch.object(entry.bot, "get_guild", return_value=g), \
+            mock.patch.object(tickets.site, "post", post), mock.patch.object(site.site, "post", post), \
+            mock.patch.object(entry.bot.get_cog("ModLogs"), "_send_log", mock.AsyncMock()):
+        # ── what staff press ──
+        got = await run("warn", who="62", reason="spam")
+        check("a warning from the website is saved and sent", got["ok"] and plain.send.await_count == 1, got)
+        check("and written down as theirs", mod_history.entries(g.id, 62)[-1]["by"] == 61)
+        got = await run("warn", who="63", reason="up")
+        check("a Ghoul can't reach up from the website", not got["ok"] and not mod_history.entries(g.id, 63), got)
+        check("the owner of Mittens can", (await run("warn", by=owner, who="63", reason="up"))["ok"])
+        check("but not the server's owner", not (await run("warn", by=owner, who="999", reason="up"))["ok"])
+        check("nobody acts for somebody who isn't there", not (await run("warn", by=member(70), who="62", reason="x"))["ok"])
+        row = mod_history.entries(g.id, 62)[-1]
+        check("a warning that moved isn't removed", not (await run("unwarn", who="62", n="0", at="5"))["ok"])
+        check("the right one is", (await run("unwarn", who="62", n="0", at=str(row["at"])))["ok"] and 62 not in mod_history.warned(g.id))
+        n = plain.send.await_count
+        job = {"id": "twice", "kind": "warn", "by": "61", "who": "62", "reason": "once"}
+        await site.work(g, [job])
+        site._results.clear()           # as after a restart
+        await site.work(g, [job])
+        check("a job cut off by a restart isn't done twice", plain.send.await_count == n + 1 and not site._results.pop("twice")["ok"])
+        check("a Ghoul can't change settings there", not (await run("switch_set", switch="links", on="0"))["ok"] and settings.is_on("links"))
+        check("the owner can", (await run("switch_set", by=owner, switch="links", on="0"))["ok"] and not settings.is_on("links"))
+        settings.set_switch("links", True)
+        got = await run("setting_save", by=owner, setting="backup", value=str(ids.TICKET_CHANNEL_ID))
+        check("a public channel is refused for the backup there too", not got["ok"] and settings.channel_id("backup") is None, got)
+        was = lines.pool("status")
+        check("a line can be added", (await run("line_add", pool="status", text="on the website now"))["ok"] and lines.pool("status") == [*was, "on the website now"])
+        check("and only the right one removed", not (await run("line_remove", pool="status", n="0", was="nope"))["ok"])
+        await run("lines_reset", pool="status")
+        check("what Mittens can't do is refused", not (await run("kick", who="62"))["ok"])
+        ping = S.pinged("hi <@123456789012345678>")
+        check("a post pings only who it names", not ping.everyone and [u.id for u in ping.users] == [123456789012345678] and ping.roles == [])
+        link = P.link_words({"kind": "invite_dm", "token": "abc"}, "Bob", "Ann")
+        check("an invite leads to Cozy's own page, its key after the #", "/admin/invite/?community=cozy#abc>" in link, link)
+
+        # ── tickets ──
+        room = channels[ids.TICKET_CHANNEL_ID]
+        room.name, room.send.return_value = "support", mock.MagicMock(id=700)
+        await tickets.post_button()
+        check("the ticket button is posted", room.send.await_count == 1 and T._state()["panel"]["message"] == 700)
+        answers["ticket"] = {"num": 4, "key": "S9"}
+        plain.send.return_value = NS(id=801)
+        modal = T.TicketModal(tickets)
+        modal.subject._value, modal.body._value = "Help", "Private words"
+        i = Inter(plain, g)
+        i.id = 9
+        await modal.on_submit(i)
+        staff = channels[ids.ADMIN_COMMAND_CHANNEL_ID].send
+        check("a ticket is handed over and numbered", sent[-1][1]["json"]["text"] == "Private words" and "COZY-4" in i.text, i.text)
+        check("staff hear of it without what it says", staff.await_count == 1 and "Private" not in str(staff.call_args))
+        plain.send.return_value = NS(id=802)
+        got = await run("ticket_dm", who="62", key="S9", num=4, title="Help", text="On it")
+        check("an answer reaches them", got["ok"] and T._state()["sent"]["802"] == "S9", got)
+        say = mock.MagicMock(spec=discord.Message)
+        say.guild, say.author, say.type, say.id = None, plain, discord.MessageType.reply, 803
+        say.content, say.attachments, say.reference = "thanks", [], NS(message_id=802)
+        say.add_reaction = mock.AsyncMock()
+        await tickets.on_message(say)
+        check("and their reply goes on the same ticket", sent[-1][1]["json"]["to"] == "S9" and say.add_reaction.await_count == 1)
+        plain.send.side_effect = forbidden()
+        check("closed DMs are said", "closed" in (await run("ticket_dm", who="62", key="S9", num=4, text="hi"))["note"])
+        plain.send.side_effect = None
+        with mock.patch.object(tickets, "hand_over", mock.AsyncMock(side_effect=_site.Oops("No."))):
+            i = Inter(plain, g)
+            i.id = 10
+            await modal.on_submit(i)
+        check("what they wrote comes back if it can't be sent", "Private words" in i.text)
+
+
 async def main():
     log = logging.getLogger("discord")
     log.setLevel(logging.ERROR)
@@ -972,7 +1067,7 @@ async def main():
                  birthday_checks, event_checks, role_checks, panel_checks, permission_checks,
                  ship_checks, wall_checks, event_create_checks, panel_event_checks, settings_checks,
                  report_checks, levelup_checks, profile_checks, alert_checks, weekly_backup_checks, new_job_checks,
-                 backup_checks, misc_checks):
+                 backup_checks, misc_checks, website_checks):
         try:
             result = part()
             if asyncio.iscoroutine(result):

@@ -36,10 +36,11 @@ PART_BYTES = 8 * 1024 * 1024
 SKIP_DIRS = {"backups", "lost+found"}
 
 
-def write_snapshot(today: str) -> bool:
-    """Zip the JSON files, once a day. True if a new one was written."""
+def write_snapshot(today: str, *, again: bool = False) -> bool:
+    """Zip the JSON files, once a day. True if a new one was written. `again`
+    replaces the one there already is."""
     target = BACKUP_DIR / f"data-{today}.zip"
-    if target.exists():
+    if target.exists() and not again:
         return False
     files = sorted(storage.DATA_DIR.glob("*.json"))
     if not files:

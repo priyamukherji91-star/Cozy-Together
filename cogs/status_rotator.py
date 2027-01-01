@@ -131,6 +131,7 @@ class StatusRotator(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._startup_task: asyncio.Task | None = None
+        self.now = ""       # Discord doesn't tell a bot its own status
 
 
         # Randomize among these activity types for variety
@@ -166,6 +167,7 @@ class StatusRotator(commands.Cog):
                 status=discord.Status.online,
                 activity=activity,
             )
+        self.now = line
 
     # ---------------- Loop ----------------
 

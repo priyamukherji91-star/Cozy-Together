@@ -43,6 +43,12 @@ def entries(guild_id: int, user_id: int) -> list[dict[str, Any]]:
     return list(_load().get(str(guild_id), {}).get("members", {}).get(str(user_id), []))
 
 
+def warned(guild_id: int) -> list[int]:
+    """Everybody with a warning on record, here or not."""
+    members = _load().get(str(guild_id), {}).get("members", {})
+    return [int(uid) for uid, rows in members.items() if any(r.get("kind") == "warning" for r in rows)]
+
+
 def remove_warning(guild_id: int, user_id: int, number: int) -> Optional[dict[str, Any]]:
     """Take one warning back. None if there is no such warning.
 
