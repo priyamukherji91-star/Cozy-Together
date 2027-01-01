@@ -7,19 +7,29 @@ gets its thread, its announcement and its reminder like any other.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import discord
 
+from cogs import _site_past
 from cogs._site import Oops, asker_of, number
 from common import permissions
 
-KINDS = {"native_make", "native_edit", "native_cancel", "native_repeat"}
+log = logging.getLogger("cozy.site")
+
+KINDS = {"native_make", "native_edit", "native_cancel", "native_repeat", "native_move", "native_cancel_all"}
+MOST_PAST = 200
 LOOK_EVERY = 60
 LIVE = (discord.EventStatus.scheduled, discord.EventStatus.active)
 
+# Said on the page when repeats that were being added in the background stopped short.
+notice = ""
+_adding: set[asyncio.Task[None]] = set()
+AT_ONCE = 8         # more than this would hold up everything else the page asks for
 _held: tuple[float, list[dict[str, Any]]] = (0.0, [])
 
 
@@ -45,12 +55,13 @@ async def picture(guild: Any) -> dict[str, Any]:
     if time.time() - at > LOOK_EVERY:
         try:
             rows = [_one(e, guild) for e in await guild.fetch_scheduled_events(with_counts=True) if e.status in LIVE]
+            _site_past.compare(rows)
         except discord.HTTPException:
             pass        # what was there a minute ago is better than nothing
         _held = time.time(), rows
     from cogs import onboarding  # noqa: PLC0415
     return {
-        "events": [], "natives": rows,
+        "events": [], "natives": rows, "events_note": notice, "past_events": _site_past.everything()[:MOST_PAST],
         "voices": [{"id": str(c.id), "name": c.name} for c in guild.voice_channels],
         "pings": [{"id": str(rid), "name": label} for label, rid in onboarding.activity_roles()],
         "no_native": "" if guild.me.guild_permissions.manage_events
@@ -102,12 +113,19 @@ async def _do(cog: Any, guild: Any, site: Any, job: dict[str, Any]) -> str:
             return f"{event.name} has ended."
         await cog.call_off(guild, event)
         return f"{event.name} is cancelled, and people were told."
+    if kind in ("native_move", "native_cancel_all"):
+        return await _series(cog, guild, event, job)
     if kind == "native_repeat":
         if event.status is not discord.EventStatus.scheduled:
             raise Oops("That event has already started.")
         every, times = number(job.get("every")), number(job.get("times"))
         if every not in (1, 2, 4) or not 1 <= times <= events.MAX_REPEATS:
             raise Oops(f"Pick how far apart, and 1 to {events.MAX_REPEATS} more.")
+        if times > AT_ONCE:
+            task = asyncio.create_task(_repeat_slowly(cog, guild, event, every, times))
+            _adding.add(task)
+            task.add_done_callback(_adding.discard)
+            return f"Adding {times} more. Discord is slow with this many, so they show up over the next few minutes."
         dates, problem = await cog.repeat(guild, event, every, times)
         if not dates:
             raise Oops(f"No repeats were added. {problem}")
@@ -124,6 +142,49 @@ async def _do(cog: Any, guild: Any, site: Any, job: dict[str, Any]) -> str:
     _check_length(length)
     moved = await cog.change(guild, event, name, words, start, length)
     return "The event has moved, and people were told." if moved else "Event saved."
+
+
+async def _repeat_slowly(cog: Any, guild: Any, event: Any, every: int, times: int) -> None:
+    global notice
+    notice = ""
+    try:
+        dates, problem = await cog.repeat(guild, event, every, times)
+        if problem:
+            notice = f"Only {len(dates)} of the {times} repeats of {event.name} were added. Discord said: {problem}"
+    except Exception:
+        log.exception("could not add repeats")
+        notice = f"Not all repeats of {event.name} could be added. Check the list before adding more."
+
+
+async def _series(cog: Any, guild: Any, event: Any, job: dict[str, Any]) -> str:
+    """Move one, or move or cancel it together with the repeats after it. They
+    are the ones that share its thread."""
+    from cogs import events  # noqa: PLC0415
+    if event.status is not discord.EventStatus.scheduled:
+        raise Oops("That event has already started.")
+    move, rows = job["kind"] == "native_move", [event]
+    if (not move or job.get("all")) and (event.location or "").startswith("https://discord.com/"):
+        rows += [
+            e for e in await guild.fetch_scheduled_events()
+            if e.id != event.id and e.location == event.location and e.status is discord.EventStatus.scheduled and e.start_time > event.start_time
+        ]
+    by = _when(number(job.get("at"))) - event.start_time if move else timedelta()
+    if move and event.start_time + by <= datetime.now(timezone.utc):
+        raise Oops("That start time is in the past.")
+    if move and abs(by) < timedelta(minutes=1):
+        raise Oops("That's when it already is.")
+    done = 0
+    for e in sorted(rows, key=lambda e: e.start_time):
+        try:
+            if move:
+                await cog.change(guild, e, e.name, events._without_thread_link(e.description), e.start_time + by, None)
+            else:
+                await cog.call_off(guild, e)
+        except events.EventProblem as exc:
+            raise Oops(f"{done} of {len(rows)} done, and then it stopped. {exc}") from None
+        done += 1
+    said = "moved, and people were told" if move else "cancelled, and people were told"
+    return f"{event.name} is {said}." if done == 1 else f"All {done} are {said}."
 
 
 def _words(job: dict[str, Any]) -> tuple[str, str]:

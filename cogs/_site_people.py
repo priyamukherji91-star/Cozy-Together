@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 import discord
 
-from cogs import _site, moderation
+from cogs import _site, moderation, _site_leavers
 from cogs._site import Oops, asker_of, number
 from common import ids, mod_history
 
@@ -96,15 +96,18 @@ def listing(bot: Any, guild: Any) -> Optional[dict[str, Any]]:
             "past": _past(guild, record.get(m.id, [])), "birthday": days.get(m.id, ""), "no": no,
         })
     here = {m.id for m in guild.members}
+    left = [{**one, "back": one["id"] in {str(uid) for uid in here}} for one in _site_leavers.everyone()]
+    told = {one["id"] for one in left}
     return {
         "counting": 0,      # Mittens doesn't note when people last wrote
         "people": sorted(people, key=lambda p: (p["name"].lower(), p["id"])),
         # A warning stays on the record of somebody who walked out.
-        "left": [
+        "left": [{**one, "warns": [] if one["back"] or not one["id"] else _warnings(guild, int(one["id"]))} for one in left] + [
             {"id": str(uid), "name": "", "user": "", "at": 0, "joined": 0, "roles": [], "how": "", "by": "", "back": False,
              "warns": _warnings(guild, uid)}
-            for uid in sorted(warned - here)
+            for uid in sorted(warned - here) if str(uid) not in told
         ],
+        "removed": _site_leavers.removed(guild),
         "roles": [
             {"id": str(r.id), "name": r.name, "colour": str(r.colour) if r.colour.value else "", "ours": False}
             for r in reversed(guild.roles) if not r.is_default()
@@ -118,7 +121,7 @@ async def _log(bot: Any, guild: Any, title: str, target: str, asker: Any, *field
     cog = bot.get_cog("ModLogs")
     if cog is not None:
         await cog._send_log(
-            guild, title, color=discord.Color.dark_orange(),
+            guild, title,
             fields=[("Member", target, True), *fields, ("By", f"{asker.mention} (`{asker.id}`), {FROM}", True)],
         )
 

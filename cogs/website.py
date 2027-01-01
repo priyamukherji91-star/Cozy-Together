@@ -18,7 +18,7 @@ from typing import Any
 import discord
 from discord.ext import commands, tasks
 
-from cogs import _site, _site_events, _site_people, _site_pets, _site_server, _site_setup
+from cogs import _site, _site_channels, _site_events, _site_leavers, _site_log, _site_past, _site_people, _site_pets, _site_server, _site_setup
 from cogs._site import Oops
 from common import ids, storage
 
@@ -105,6 +105,8 @@ class Website(commands.Cog):
         for part in (_site_events, _site_pets, _site_setup):
             if kind in part.KINDS:
                 return await part.do(self.bot, guild, self.site, job)
+        if kind in _site_channels.KINDS:
+            return await _site_channels.do(self.bot, guild, job)
         if kind in _site_server.KINDS:
             return await _site_server.do(self.bot, guild, job)
         if kind == "look":
@@ -174,10 +176,13 @@ class Website(commands.Cog):
         }
         late = time.time() - self._sent_at > STATE_EVERY
         news = {k: v for k, v in now.items() if v is not None and (v != self._sent.get(k) or (k == "state" and late))}
-        body = {"results": list(self._results.values()), **news}
+        logged = _site_log.waiting()
+        body = {"results": list(self._results.values()), **news, **({"log": logged} if logged else {})}
         if "state" in body:
             body["state"] = {**body["state"], "at": int(time.time())}
         answer = await self.site.post("sync", json=body)
+        if logged and answer.get("logged"):
+            _site_log.sent(logged)
         self._sent.update(news)
         if "state" in news:
             self._sent_at = time.time()
@@ -207,6 +212,26 @@ class Website(commands.Cog):
     @poll.before_loop
     async def _before(self) -> None:
         await self.bot.wait_until_ready()
+        guild = self.bot.get_guild(ids.GUILD_ID)
+        if guild is None:
+            return
+        for what, look in (("who left", _site_leavers.fill), ("who was banned", _site_leavers.catch_up), ("the past events", _site_past.fill)):
+            try:
+                await look(guild)
+            except Exception:
+                log.exception("could not read back %s", what)
+
+    # ── what has to be written down as it happens ─────────────────────────
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member: discord.Member) -> None:
+        if member.guild.id == ids.GUILD_ID:
+            _site_leavers.note(member)
+
+    @commands.Cog.listener()
+    async def on_audit_log_entry_create(self, entry: discord.AuditLogEntry) -> None:
+        if entry.guild.id == ids.GUILD_ID:
+            _site_leavers.noticed(entry.guild, entry)
 
 
 async def setup(bot: commands.Bot) -> None:

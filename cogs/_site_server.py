@@ -16,7 +16,7 @@ from typing import Any, Optional
 
 import discord
 
-from cogs import _site, moderation
+from cogs import _site, _site_channels, moderation
 from cogs._site import Oops, asker_of, number
 from common import lines, permissions, settings
 
@@ -58,10 +58,11 @@ def postable(guild: Any) -> list[dict[str, str]]:
 
 
 def picture(bot: Any, guild: Any) -> dict[str, Any]:
+    shut = _site_channels.locked()
     return {
         "channels": [
-            {"id": str(c.id), "name": c.name, "group": group, "about": c.topic or "", "slow": 0, "locked": False,
-             "no": {"clear": why} if (why := _no_clearing(c)) else {}}
+            {"id": str(c.id), "name": c.name, "group": group, "about": c.topic or "", "slow": c.slowmode_delay, "locked": str(c.id) in shut,
+             "no": {**_site_channels.refused(c), **({"clear": why} if (why := _no_clearing(c)) else {})}}
             for group, c in _text_channels(guild)
         ],
         "settings": {
@@ -148,7 +149,7 @@ async def _clear(bot: Any, guild: Any, job: dict[str, Any]) -> str:
     )
     logs = bot.get_cog("ModLogs")
     if logs is not None:
-        await logs._send_log(guild, "🧽 Purge", color=discord.Color.dark_orange(), fields=[
+        await logs._send_log(guild, "Purge", fields=[
             ("Channel", channel.mention, True), ("Messages", str(len(gone)), True),
             ("By", f"{asker.mention} (`{asker.id}`), from the admin panel", True),
         ])

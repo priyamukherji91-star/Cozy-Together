@@ -674,7 +674,7 @@ async def settings_checks():
     g, _ = fake_guild(private=others, forums=[forum])
     check("the default channels have no problems", settings.problems(g) == [], settings.problems(g))
     g, _ = fake_guild(private=[600], public=[*others, 601], forums=[forum])
-    check("a staff channel members can see is reported", len(settings.problems(g)) == 3, settings.problems(g))
+    check("a staff channel members can see is reported", len(settings.problems(g)) == 2, settings.problems(g))
     check("defaults hold until changed", settings.channel_id("reports") == admin_id
           and settings.channel_id("backup") is None and settings.is_on("links"))
 
@@ -1049,6 +1049,148 @@ async def website_checks():
         check("what they wrote comes back if it can't be sent", "Private words" in i.text)
 
 
+async def server_log_checks():
+    """What the log channel got now goes to the website, and waits if that is away."""
+    from cogs import _site_log as L
+    from scripts import import_server_log as old
+    logs, web = entry.bot.get_cog("ModLogs"), entry.bot.get_cog("Website")
+    g, who, room = fake_guild_for_logs()
+    L._waiting = None
+    message = mock.MagicMock(guild=g, channel=room, content="you **are** <@3> `x`", attachments=[], id=5, created_at=discord.utils.utcnow())
+    message.author = who
+    with mock.patch.object(logs, "_recent_entry", mock.AsyncMock(return_value=None)):
+        await logs.on_message_delete(message)
+    row = L.waiting()[-1]
+    check("a deleted message is kept word for word, with names", dict(map(tuple, row["fields"]))["Message"] == "you **are** @Kit `x`", row)
+    check("and who it was, without Discord's shorthand", row["title"] == "Message deleted" and row["kind"] == "messages"
+          and row["who"] == str(who.id) and dict(map(tuple, row["fields"]))["Author"] == f"Kit ({who.id})" and "<" not in str(row["fields"]), row)
+    check("nothing is posted in Discord", not room.send.await_count)
+    await logs._send_log(g, "⚠️ Warning", fields=[("Member", f"<@{who.id}>", True)])
+    check("a warning is a staff action", L.waiting()[-1]["kind"] == "staff" and L.waiting()[-1]["title"] == "Warning")
+    n = len(L.waiting())
+    with mock.patch.object(web, "_state", return_value={}), mock.patch("cogs._site_people.listing", return_value=None):
+        g.chunked = False
+        with mock.patch.object(web.site, "post", mock.AsyncMock(return_value={"jobs": []})):
+            await web.sync(g)
+        check("they wait until the website says it has them", len(L.waiting()) == n)
+        L._waiting = None
+        check("also over a restart", len(L.waiting()) == n)
+        with mock.patch.object(web.site, "post", mock.AsyncMock(return_value={"jobs": [], "logged": n})) as post:
+            await web.sync(g)
+        check("and are then let go of", not L.waiting() and len(post.call_args.kwargs["json"]["log"]) == n)
+    was = {"title": "✏️ Message edited", "description": "**Before:**\n```a```\n**After:**\n```b```",
+           "fields": [{"name": "Jump", "value": "[Jump to message](https://discord.com/channels/1/2/3)"}]}
+    row = old.read({"id": "123456789012", "timestamp": "2026-12-01T10:00:00+00:00"}, was, lambda *_: "")
+    check("an old one from the channel reads the same", row["fields"] == [["Before", "a"], ["After", "b"], ["Link", "https://discord.com/channels/1/2/3"]]
+          and row["kind"] == "messages" and row["id"] == "123456789012", row)
+
+
+def fake_guild_for_logs():
+    g, who = mock.MagicMock(), mock.MagicMock()
+    g.id, who.id, who.display_name = ids.GUILD_ID, 123456789012345678, "Kit"
+    who.mention = f"<@{who.id}>"
+    g.get_member.side_effect = lambda uid: who if uid in (3, who.id) else None
+    room = mock.MagicMock(spec=discord.TextChannel)
+    room.id, room.name, room.mention, room.send = 9, "general", "<#9>", mock.AsyncMock()
+    g.get_channel_or_thread.side_effect = lambda cid: room if cid == 9 else None
+    return g, who, room
+
+
+async def channel_checks():
+    from cogs import _site_channels as C
+    from cogs._site import Oops
+    role = lambda i: mock.MagicMock(spec=discord.Role, id=i)  # noqa: E731
+    everyone, mama, ghoul, gremlin = role(1), role(ids.MAMA_CAT_ROLE_ID), role(ids.GHOUL_ROLE_ID), role(ids.COZY_GREMLINS_ROLE_ID)
+    me, asker = mock.MagicMock(id=500, roles=[]), mock.MagicMock(id=7)
+    g, ch = mock.MagicMock(default_role=everyone, me=me), mock.MagicMock(spec=discord.TextChannel)
+    g.get_role.side_effect = lambda i: {r.id: r for r in (everyone, mama, ghoul, gremlin)}.get(i)
+    g.get_member.side_effect = lambda i: {500: me, 7: asker}.get(i)
+    g.get_channel.return_value = ch
+    ch.id, ch.name, ch.topic, ch.guild, ch.mention = 77, "general", "", g, "#general"
+    ch.permissions_for.return_value = discord.Permissions.all()
+    first = {gremlin: discord.PermissionOverwrite(send_messages=True, view_channel=True), ghoul: discord.PermissionOverwrite(view_channel=True)}
+    ch.overwrites = dict(first)
+    ch.overwrites_for.side_effect = lambda t: discord.PermissionOverwrite(**dict(ch.overwrites.get(t) or {}))
+    order = []
+
+    async def put(target, *, overwrite, reason):
+        order.append(target.id)
+        if overwrite is None:
+            ch.overwrites.pop(target, None)
+        else:
+            ch.overwrites[target] = overwrite
+    ch.set_permissions, ch.edit = put, mock.AsyncMock()
+    bot = mock.MagicMock()
+    bot.get_cog.return_value._send_log = mock.AsyncMock()
+    run = lambda kind, **more: C.do(bot, g, {"id": "j", "kind": kind, "channel": "77", "by": "7", **more})  # noqa: E731
+    writes = lambda t: ch.overwrites[t].send_messages  # noqa: E731
+    await run("lock")
+    await run("lock")
+    check("a locked channel is for staff alone", [writes(t) for t in (everyone, gremlin, mama, ghoul, me)] == [False, False, True, True, True])
+    check("Mittens keeps his own way in before shutting it", order[0] == 500 and "77" in C.locked())
+    await run("unlock")
+    check("unlocking puts it back just as it was", {k: dict(v) for k, v in ch.overwrites.items()} == {k: dict(v) for k, v in first.items()} and not C.locked(), ch.overwrites)
+    try:
+        await run("unlock")
+        again = False
+    except Oops:
+        again = True
+    check("what isn't locked from here is left alone", again)
+    await run("slow", seconds="30")
+    check("slow mode is set", ch.edit.call_args.kwargs["slowmode_delay"] == 30)
+    await run("room_edit", name="general", about_text="hello")
+    check("only what changed is sent", set(ch.edit.call_args.kwargs) == {"topic", "reason"})
+    ch.permissions_for.return_value = discord.Permissions.none()
+    check("a missing permission is said", set(C.refused(ch)) == {"lock", "slow", "edit"})
+
+
+async def leavers_checks():
+    from cogs import _site_leavers as L, _site_past as Q, events as E
+    act, now = discord.AuditLogAction, int(datetime.now(timezone.utc).timestamp())
+    g = mock.MagicMock()
+    g.id, g.me.id = ids.GUILD_ID, 1
+    gone = NS(id=222222222222222222, display_name="Kit", name="kit", joined_at=None, roles=[])
+    L.note(gone)
+    made = lambda eid, action, by, reason, at=now: NS(id=eid, action=action, target=NS(id=gone.id), user=by, reason=reason,  # noqa: E731
+                                                      created_at=datetime.fromtimestamp(at, timezone.utc))
+    check("somebody who walks out just left", L.everyone()[0]["how"] == "left")
+    L.noticed(g, made(1, act.ban, NS(id=9, display_name="Ghoul", name="g"), "spam"))
+    L.noticed(g, made(1, act.ban, NS(id=9, display_name="Ghoul", name="g"), "spam"))
+    out = L.removed(g)
+    check("a ban is written down once, with who and why", [(r["name"], r["how"], r["by"], r["reason"]) for r in out["list"]] == [("Kit", "banned", "Ghoul", "spam")]
+          and out["banned"] == [str(gone.id)], out)
+    check("and shows on who left", (L.everyone()[0]["how"], L.everyone()[0]["by"]) == ("banned", "Ghoul"))
+    L.noticed(g, made(2, act.unban, NS(id=1, display_name="Mittens", name="m"), f"by Cookie ({10 ** 17}): sorry", now + 900))
+    out = L.removed(g)
+    check("an unban lifts it, in the name of who asked", out["banned"] == [] and (out["list"][0]["by"], out["list"][0]["reason"]) == ("Cookie", "sorry"), out)
+
+    async def each(rows):
+        for r in rows:
+            yield r
+    old = NS(user=NS(id=5, display_name="Old", name="old"), reason="ages ago")
+    g.me.guild_permissions = discord.Permissions(view_audit_log=True, ban_members=True)
+    g.audit_logs = lambda limit, action: each([made(3, act.kick, NS(id=9, display_name="Ghoul", name="g"), None)] if action is act.kick else [])
+    g.bans = lambda limit: each([old])
+    await L.catch_up(g)
+    await L.catch_up(g)
+    out = L.removed(g)
+    check("what happened while away is caught up with, once", sorted(r["how"] for r in out["list"]) == ["banned", "banned", "kicked", "unbanned"]
+          and out["banned"] == ["5"] and not out["trouble"], out)
+    g.me.guild_permissions = discord.Permissions.none()
+    await L.catch_up(g)
+    check("a missing permission is said", "View Audit Log and Ban Members" in L.removed(g)["trouble"])
+    post = discord.Embed(title="Ann", description="**Ann left the server**").set_thumbnail(url=f"https://cdn.discordapp.com/avatars/{10 ** 17}/a.png")
+    check("a goodbye post is read back", (L.from_post(post, 5)["id"], L.from_post(post, 5)["name"]) == (str(10 ** 17), "Ann") and not L.from_post(discord.Embed(description="hi"), 5))
+
+    live = {"id": "1", "name": "Raid", "notes": "", "at": now - 60, "ends": 0, "started": True, "thread": "t"}
+    Q.compare([live, {**live, "id": "2", "at": now + 9999, "started": False}])
+    Q.compare([])
+    check("an event that is gone is over, or was cancelled", {e["id"]: e["how"] for e in Q.everything()} == {"1": "ended", "2": "cancelled"}, Q.everything())
+    opening = E._opening_post("Raid", "Bring food", 1000, "link")
+    rows = Q.from_thread(7, "Raid", "link", opening, E.notes_of(opening), ["🔁 **Raid** will be back:\n• <t:2000:F>\n• <t:3000:F>", "❌ **Raid** on <t:2000:F> has been cancelled."])
+    check("older ones are read from their thread", [(e["at"], e["how"], e["notes"]) for e in rows] == [(1000, "ended", "Bring food"), (2000, "cancelled", "Bring food"), (3000, "ended", "Bring food")], rows)
+
+
 async def website_setup_checks(g, site, run, ghoul, plain, owner):
     """What the staff panel in Discord does, asked for on the website."""
     from cogs import _site_events as V, _site_pets as W, _site_setup as U, events as E, seasonal_avatar as A
@@ -1087,7 +1229,25 @@ async def website_setup_checks(g, site, run, ghoul, plain, owner):
             check("moving one keeps its length", change.call_args.args[5] == timedelta(hours=2))
         with mock.patch.object(cog, "repeat", mock.AsyncMock(return_value=([1, 2], ""))) as repeat:
             check("one can be repeated", (await run("native_repeat", event="900", every="2", times="2"))["ok"] and repeat.call_args.args[2:] == (2, 2))
+            got = await run("native_repeat", event="900", every="1", times="30")
+            await asyncio.gather(*V._adding)
+            check("many are added without holding up the rest", got["ok"] and repeat.call_args.args[2:] == (1, 30) and not V.notice, got)
+            repeat.return_value = ([1], "Too many")
+            await run("native_repeat", event="900", every="1", times="31")
+            await asyncio.gather(*V._adding)
+            check("and it is said when Discord stops it", "Only 1 of the 31" in V.notice, V.notice)
             check("but not every three weeks", not (await run("native_repeat", event="900", every="3", times="2"))["ok"])
+        event.location = "https://discord.com/channels/1/2"
+        after = mock.MagicMock()
+        after.id, after.name, after.status, after.location = 901, "Movie night", discord.EventStatus.scheduled, event.location
+        after.start_time, after.description = event.start_time + timedelta(weeks=1), ""
+        g.fetch_scheduled_events.return_value = [event, after]
+        with mock.patch.object(cog, "change", mock.AsyncMock(return_value=True)) as change, mock.patch.object(cog, "call_off", mock.AsyncMock()) as off:
+            got = await run("native_move", event="900", at=str(soon + 3600), all="1")
+            check("a whole series can be moved", got["ok"] and [c.args[4] - c.args[1].start_time for c in change.call_args_list] == [timedelta(hours=1)] * 2, got)
+            check("or only the one", (await run("native_move", event="900", at=str(soon + 7200), all=""))["ok"] and change.await_count == 3)
+            check("or called off", (await run("native_cancel_all", event="900"))["ok"] and off.await_count == 2)
+            check("never into the past", not (await run("native_move", event="900", at="5"))["ok"])
         with mock.patch.object(cog, "call_off", mock.AsyncMock(side_effect=E.EventProblem("No **way**."))):
             check("what stops it is said plainly", (await run("native_cancel", event="900"))["note"] == "No way.")
 
@@ -1178,7 +1338,7 @@ async def main():
         cmd.to_dict(entry.bot.tree)
     check("commands serialise", len(commands_) > 10)
     print("     commands:", " ".join(sorted(c.name for c in commands_)))
-    for part in (undefined_names, storage_checks, image_checks, lines_checks, xfix_checks, mod_checks,
+    for part in (undefined_names, storage_checks, image_checks, lines_checks, xfix_checks, mod_checks, server_log_checks, channel_checks, leavers_checks,
                  birthday_checks, event_checks, role_checks, panel_checks, permission_checks,
                  ship_checks, wall_checks, event_create_checks, panel_event_checks, settings_checks,
                  report_checks, levelup_checks, profile_checks, alert_checks, weekly_backup_checks, new_job_checks,
