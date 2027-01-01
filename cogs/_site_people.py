@@ -58,6 +58,17 @@ def _warnings(guild: Any, uid: int) -> list[dict[str, Any]]:
     return out
 
 
+def _past(guild: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Time outs, and when one was ended early. Oldest first."""
+    out = []
+    for row in rows:
+        if row.get("kind") in ("timeout", "timeout lifted"):
+            by = guild.get_member(row.get("by") or 0)
+            what = f"Timed out for {row.get('detail') or 'a while'}" if row["kind"] == "timeout" else "Time out ended early"
+            out.append({"what": what, "reason": row.get("reason") or "", "by": by.display_name if by else "", "at": row["at"]})
+    return out
+
+
 def _kind(member: Any) -> str:
     held = {r.id for r in member.roles}
     return "fc" if ids.COZY_GREMLINS_ROLE_ID in held else "friend" if ids.FRESH_MEAT_ROLE_ID in held else ""
@@ -70,7 +81,8 @@ def listing(bot: Any, guild: Any) -> Optional[dict[str, Any]]:
         return None
     book = bot.get_cog("BirthdayCog")
     days = {e.user_id: f"{e.month}-{e.day}" for e in book.store.all_entries()} if book else {}
-    warned = set(mod_history.warned(guild.id))
+    record = mod_history.everybody(guild.id)
+    warned = {uid for uid, rows in record.items() if any(r.get("kind") == "warning" for r in rows)}
     people = []
     for m in guild.members:
         until = m.timed_out_until
@@ -81,7 +93,7 @@ def listing(bot: Any, guild: Any) -> Optional[dict[str, Any]]:
             "roles": [str(r.id) for r in reversed(m.roles) if not r.is_default()], "kind": _kind(m),
             "quiet": int(until.timestamp()) if until and until.timestamp() > time.time() else 0,
             "character": "", "world": "", "warns": _warnings(guild, m.id) if m.id in warned else [],
-            "birthday": days.get(m.id, ""), "no": no,
+            "past": _past(guild, record.get(m.id, [])), "birthday": days.get(m.id, ""), "no": no,
         })
     here = {m.id for m in guild.members}
     return {

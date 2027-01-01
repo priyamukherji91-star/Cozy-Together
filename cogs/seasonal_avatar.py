@@ -265,6 +265,18 @@ def occasion_for(today: date) -> str:
     return DEFAULT_KEY
 
 
+def coming(today: date) -> list[tuple[str, date, date]]:
+    """The next turn of each built-in occasion, soonest first."""
+    turns = sorted(
+        (start, end, key) for key, _ in OCCASIONS for year in (today.year, today.year + 1)
+        for start, end in _windows_for(key, year) if end >= today
+    )
+    first: dict[str, tuple[str, date, date]] = {}
+    for start, end, key in turns:
+        first.setdefault(key, (key, start, end))
+    return list(first.values())
+
+
 def conflicts_with(
     start: date, end: date, *, ignore: Optional[str] = None
 ) -> list[tuple[str, date, date]]:
@@ -789,19 +801,7 @@ class SeasonalAvatar(commands.Cog):
             lines.append(f"**Pinned manually to:** `{override}` — `/avatar_set auto` to release")
         lines.append("")
 
-        upcoming: list[tuple[date, date, str]] = []
-        for key, _ in OCCASIONS:
-            for year in (today.year, today.year + 1):
-                for start, end in _windows_for(key, year):
-                    if end >= today:
-                        upcoming.append((start, end, key))
-        upcoming.sort()
-
-        seen: set[str] = set()
-        for start, end, key in upcoming:
-            if key in seen:
-                continue
-            seen.add(key)
+        for key, start, end in coming(today):
             lines.append(f"`{key}` — {start:%d %b %Y} → {end:%d %b %Y}")
 
         # Listed apart from the calendar rules above, because these are the ones

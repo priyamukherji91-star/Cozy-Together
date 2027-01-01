@@ -33,7 +33,7 @@ from discord.ext import commands
 # /help down with it. The three channels below belong to one cog each; keep them
 # in step (scripts/check_bot.py compares them).
 from common import permissions
-from common.ids import BOT_COMMANDS_CHANNEL_ID, PANEL_CHANNEL_ID
+from common.ids import ADMIN_PANEL_URL, BOT_COMMANDS_CHANNEL_ID
 
 GET_ROLES_CHANNEL_ID = 1426292897321455779
 PET_CARE_CHANNEL_ID = 1537820996390883440
@@ -122,9 +122,7 @@ class Help(commands.Cog):
             embed.add_field(
                 name="😾 Staff",
                 value=(
-                    f"The panel in <#{PANEL_CHANNEL_ID}> holds every staff command "
-                    "there is — moderation, the pets, his face. "
-                    "`/adminpanel` puts it back if it goes missing."
+                    f"Everything for staff is on the admin panel: <{ADMIN_PANEL_URL}>"
                 ),
                 inline=False,
             )

@@ -475,35 +475,27 @@ class WelcomeSetup(commands.Cog):
             return await interaction.response.send_message("Guild only.", ephemeral=True)
 
         await interaction.response.send_message("⏳ Reposting both…", ephemeral=True)
-        done: list[str] = []
-        failed: list[str] = []
+        await interaction.edit_original_response(content="\n".join(
+            f"✅ Posted the {name} in {channel.mention}" if channel else f"❌ I couldn't post the {name}"
+            for name, channel in await self.post_doors(interaction.guild)
+        ))
 
+    async def post_doors(self, guild: discord.Guild) -> list[tuple[str, Optional[discord.TextChannel]]]:
+        """Both, for `/setup_panels` and the website: what each is, and the
+        channel it went in, or None if it couldn't be posted."""
         try:
-            roles_channel = await self.post_role_menus(interaction.guild)
+            roles_channel = await self.post_role_menus(guild)
         except Exception:
             LOG.exception("could not post the role menus")
             roles_channel = None
-        (done if roles_channel else failed).append(
-            f"Role menus in {roles_channel.mention}" if roles_channel
-            else "role menus could not be posted"
-        )
-
         try:
             from cogs.gatekeeper import post_gate  # noqa: PLC0415
 
-            gate_channel = await post_gate(interaction.guild)
+            gate_channel = await post_gate(guild)
         except Exception:
             LOG.exception("could not post the gate")
             gate_channel = None
-        (done if gate_channel else failed).append(
-            f"Gate in {gate_channel.mention}" if gate_channel
-            else "landing-zone gate could not be posted"
-        )
-
-        note = "\n".join(f"✅ {line}" for line in done)
-        if failed:
-            note += ("\n" if note else "") + "\n".join(f"❌ {line}" for line in failed)
-        await interaction.edit_original_response(content=note)
+        return [("role menus", roles_channel), ("landing zone gate", gate_channel)]
 
 
 async def setup(bot):

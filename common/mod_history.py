@@ -43,6 +43,11 @@ def entries(guild_id: int, user_id: int) -> list[dict[str, Any]]:
     return list(_load().get(str(guild_id), {}).get("members", {}).get(str(user_id), []))
 
 
+def everybody(guild_id: int) -> dict[int, list[dict[str, Any]]]:
+    """Everything on everybody, by who it is about."""
+    return {int(uid): rows for uid, rows in _load().get(str(guild_id), {}).get("members", {}).items()}
+
+
 def warned(guild_id: int) -> list[int]:
     """Everybody with a warning on record, here or not."""
     members = _load().get(str(guild_id), {}).get("members", {})

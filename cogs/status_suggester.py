@@ -13,7 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 from openai import OpenAI
 
-from common import ids, permissions, storage
+from common import ids, permissions, settings, storage
 
 LOG = logging.getLogger(__name__)
 
@@ -28,8 +28,6 @@ SOURCE_CHANNEL_IDS = [
     1425974842762596414,
     1425976615451623484,
 ]
-
-OUTPUT_CHANNEL_ID = ids.PANEL_CHANNEL_ID
 
 LOOKBACK_DAYS = 30
 MAX_SOURCE_LINES = 220
@@ -282,8 +280,8 @@ class StatusSuggester(commands.Cog):
         # pick through, and a shortlist posted in a channel is one somebody has
         # to scroll back for. Sent to you alone, in a code block, they paste
         # straight into the lines editor.
-        output_channel = interaction.guild.get_channel(OUTPUT_CHANNEL_ID)
-        if not isinstance(output_channel, discord.TextChannel) and not private:
+        output_channel = settings.staff_output(interaction.guild)
+        if output_channel is None and not private:
             await interaction.followup.send("Output channel not found.", ephemeral=True)
             return
 

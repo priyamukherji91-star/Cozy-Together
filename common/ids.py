@@ -22,5 +22,8 @@ PANEL_CHANNEL_ID = 1426295618934149212        # the staff panel, and staff test 
 BOT_COMMANDS_CHANNEL_ID = 1436115021066408016
 TICKET_CHANNEL_ID = 1588649608576499784       # the support ticket button
 
+# The admin panel's login page, as Cozy
+ADMIN_PANEL_URL = "https://wonderlandmayhem.com/admin/login/?community=cozy"
+
 # People
 OWNER_USER_ID = 1130859582407847977

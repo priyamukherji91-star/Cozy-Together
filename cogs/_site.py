@@ -76,8 +76,14 @@ class Website:
             await self._session.close()
 
     async def post(self, path: str, **what: Any) -> dict[str, Any]:
+        return await self._call("POST", path, **what)
+
+    async def ask(self, path: str) -> dict[str, Any]:
+        return await self._call("GET", path)
+
+    async def _call(self, method: str, path: str, **what: Any) -> dict[str, Any]:
         try:
-            async with self._http().post(f"{SITE}/api/admin/{path}", **what) as resp:
+            async with self._http().request(method, f"{SITE}/api/admin/{path}", **what) as resp:
                 if resp.status == 200:
                     return await resp.json(content_type=None)
                 if resp.status in (400, 404, 429):

@@ -1013,6 +1013,8 @@ async def website_checks():
         link = P.link_words({"kind": "invite_dm", "token": "abc"}, "Bob", "Ann")
         check("an invite leads to Cozy's own page, its key after the #", "/admin/invite/?community=cozy#abc>" in link, link)
 
+        await website_setup_checks(g, site, run, ghoul, plain, owner)
+
         # ── tickets ──
         room = channels[ids.TICKET_CHANNEL_ID]
         room.name, room.send.return_value = "support", mock.MagicMock(id=700)
@@ -1045,6 +1047,119 @@ async def website_checks():
             i.id = 10
             await modal.on_submit(i)
         check("what they wrote comes back if it can't be sent", "Private words" in i.text)
+
+
+async def website_setup_checks(g, site, run, ghoul, plain, owner):
+    """What the staff panel in Discord does, asked for on the website."""
+    from cogs import _site_events as V, _site_pets as W, _site_setup as U, events as E, seasonal_avatar as A
+    from cogs import onboarding
+    from petcare import pet_registry as registry
+    raw = io.BytesIO()
+    Image.new("RGB", (64, 48), (200, 90, 110)).save(raw, "PNG")
+    picture = "0" * 8 + "-0000-0000-0000-" + "0" * 12 + ".png"
+    cog, soon = entry.bot.get_cog("EventsCog"), int(datetime.now(timezone.utc).timestamp()) + 7200
+    event = mock.MagicMock()
+    event.id, event.name, event.status, event.location = 900, "Movie night", discord.EventStatus.scheduled, "Somewhere"
+    event.description, event.creator_id, event.user_count, event.url = "Bring snacks", 61, 3, "https://discord.com/events/1/900"
+    event.start_time = datetime.fromtimestamp(soon, timezone.utc)
+    event.end_time, event.channel_id = event.start_time + timedelta(hours=2), None
+    event.end = mock.AsyncMock()
+    g.fetch_scheduled_events = mock.AsyncMock(return_value=[event])
+    g.fetch_scheduled_event = mock.AsyncMock(return_value=event)
+    g.voice_channels, g.forums = [], []
+
+    with mock.patch.object(site.site, "fetch", mock.AsyncMock(return_value=raw.getvalue())):
+        # ── events ──
+        shown = (await V.picture(g))["natives"][0]
+        check("an event is shown with its words and its host", (shown["notes"], shown["at"], shown["keen"], shown["host"])
+              == ("Bring snacks", soon, 3, ghoul.display_name), shown)
+        with mock.patch.object(cog, "make", mock.AsyncMock(return_value=(NS(id=901), "link", True))) as make:
+            got = await run("native_make", name=" Movie  night ", at=str(soon), ends="", notes="x", files=picture)
+            told = make.call_args.args
+            check("an event can be made, two hours long unless said", got["ok"] and told[1] == "Movie night"
+                  and told[4] - told[3] == timedelta(hours=2) and told[5] == raw.getvalue() and told[6] == "cover.png", got)
+            check("one that ends first is refused", not (await run("native_make", name="x", at=str(soon), ends=str(soon - 5)))["ok"])
+            check("a member can't make one", not (await run("native_make", by=plain, name="x", at=str(soon)))["ok"])
+            check("nor is just any role pinged", not (await run("native_make", name="x", at=str(soon), ping="5"))["ok"] and make.await_count == 1)
+        check("one in the past is refused, with Mittens' own words", "past" in (await run("native_make", name="x", at="5"))["note"])
+        with mock.patch.object(cog, "change", mock.AsyncMock(return_value=True)) as change:
+            await run("native_edit", event="900", name="Later", at=str(soon + 60), ends="", notes="x")
+            check("moving one keeps its length", change.call_args.args[5] == timedelta(hours=2))
+        with mock.patch.object(cog, "repeat", mock.AsyncMock(return_value=([1, 2], ""))) as repeat:
+            check("one can be repeated", (await run("native_repeat", event="900", every="2", times="2"))["ok"] and repeat.call_args.args[2:] == (2, 2))
+            check("but not every three weeks", not (await run("native_repeat", event="900", every="3", times="2"))["ok"])
+        with mock.patch.object(cog, "call_off", mock.AsyncMock(side_effect=E.EventProblem("No **way**."))):
+            check("what stops it is said plainly", (await run("native_cancel", event="900"))["note"] == "No way.")
+
+        # ── pets ──
+        with mock.patch.object(entry.bot.get_cog("PetCare"), "_schedule_repost", mock.MagicMock()):
+            got = await run("pet_add", who="62", name="Biscuit", species="cat", like="Loud", files=picture)
+            pet = registry.find_by_name(ids.GUILD_ID, "Biscuit", 62)
+            check("a pet can be added for somebody", got["ok"] and pet and pet.species == "cat" and len(pet.album) == 1, got)
+            check("and only once by that name", not (await run("pet_add", who="62", name="biscuit", files=picture))["ok"])
+            check("it can be given to somebody else", (await run("pet_owner", pet=pet.pet_id, who="61"))["ok"]
+                  and registry.get_pet(ids.GUILD_ID, pet.pet_id).owner_id == 61)
+            check("its bio can be changed", (await run("pet_edit", pet=pet.pet_id, name="Bisc", like="Quiet"))["ok"]
+                  and registry.get_pet(ids.GUILD_ID, pet.pet_id).known_for == "Quiet")
+            W.held, kept = None, []
+
+            async def keep(path, **what):
+                kept.append((path, what["params"]["id"], what["data"][8:12]))
+                return {}
+            with mock.patch.object(site.site, "ask", mock.AsyncMock(return_value={"held": ["gone"]})), mock.patch.object(site.site, "post", keep):
+                await W.send_pictures(site.site)
+                await W.send_pictures(site.site)
+            mine = next(p for p in W.picture(g)["list"] if p["id"] == pet.pet_id)
+            check("its photos are sent, once each, as the page wants them", mine["seen"] and mine["album"][0]["seen"]
+                  and len(kept) == len(W.held) and all(k[0] == "pet" and k[2] == b"WEBP" for k in kept), kept)
+            check("it can be removed", (await run("pet_remove", pet=pet.pet_id))["ok"] and not registry.get_pet(ids.GUILD_ID, pet.pet_id))
+
+        # ── his picture ──
+        face = entry.bot.get_cog("SeasonalAvatar")
+        first, last = "2031-09-10", "2031-09-11"
+        check("a Ghoul can't change his picture", not (await run("avatar_add", key="party", start=first, end=last, files=picture))["ok"])
+        got = await run("avatar_add", by=owner, key="Party", start=first, end=last, files=picture)
+        check("the owner can add one for some days", got["ok"] and ("party", A.parse_day(first), A.parse_day(last)) in A.custom_windows(), got)
+        check("and it is on the page", any(c["key"] == "party" and c["added"] for c in U._avatar(mock.MagicMock(get_cog=lambda n: face, user=None))["coming"]))
+        check("days that are taken are refused", "taken" in (await run("avatar_add", by=owner, key="other", start=first, end=last, files=picture))["note"])
+        with mock.patch.object(face, "_apply", mock.AsyncMock(return_value=("party", True, "x"))) as apply:
+            check("one can be held", (await run("avatar_set", by=owner, key="party"))["ok"] and apply.call_args.kwargs == {"set_override": "party", "force": True})
+            check("and given back to the calendar", (await run("avatar_set", by=owner, key=""))["ok"] and apply.call_args.kwargs == {"clear_override": True})
+        check("an added one can go", (await run("avatar_remove", by=owner, key="party"))["ok"] and "party" not in A.known_keys())
+        check("a built-in one can't", not (await run("avatar_remove", by=owner, key=A.DEFAULT_KEY))["ok"])
+
+        # ── menus, panels and the backup ──
+        role = mock.MagicMock(spec=discord.Role)
+        role.id, role.name, role.managed, role.permissions = 4242, "Movie nights", False, discord.Permissions.none()
+        role.is_default.return_value, role.guild = False, g
+        role.__ge__ = lambda *_: False
+        before = onboarding.activity_roles()
+        with mock.patch.object(g, "get_role", mock.MagicMock(return_value=role)), \
+                mock.patch.object(entry.bot.get_cog("WelcomeSetup"), "refresh_role_menus", mock.AsyncMock(return_value=True)):
+            check("a Ghoul can't change the role menus", not (await run("menu_add", menu="activities", role="4242"))["ok"])
+            check("the owner can add to one", (await run("menu_add", by=owner, menu="activities", role="4242"))["ok"]
+                  and onboarding.activity_roles() == [*before, ("Movie nights", 4242)])
+            check("and take it off", (await run("menu_remove", by=owner, menu="activities", role="4242"))["ok"] and onboarding.activity_roles() == before)
+            role.permissions = discord.Permissions(kick_members=True)
+            check("never one with staff powers", "staff powers" in (await run("menu_add", by=owner, menu="activities", role="4242", again="1"))["note"])
+        got = await run("post_again", by=owner, post="doors")
+        check("the gate says when it can't be posted", not got["ok"] and "landing zone gate" in got["note"], got)
+        check("a Ghoul can't have the backup", not (await run("backup_send"))["ok"] and not ghoul.send.await_count)
+        owner.send.reset_mock()
+        got = await run("backup_send", by=owner)
+        check("the owner gets it in a DM", got["ok"] and owner.send.call_args.kwargs["file"].filename.endswith(".zip"), got)
+        with mock.patch.object(entry.bot.get_cog("FFXIVResets"), "_post_embed", mock.AsyncMock()) as sent:
+            got = await run("reset_test")
+            check("staff output goes to the command channel once the panel's is gone",
+                  got["ok"] and sent.call_args.kwargs["channel_id"] == ids.ADMIN_COMMAND_CHANNEL_ID, got)
+        rows = P_past(g)
+        check("past time outs are on the page", rows and rows[0]["what"].startswith("Timed out for"), rows)
+
+
+def P_past(g):
+    from cogs import _site_people as P
+    mod_history.record(g.id, 62, "timeout", 61, "noise", "10 minutes")
+    return P._past(g, mod_history.everybody(g.id)[62])
 
 
 async def main():

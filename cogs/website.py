@@ -18,7 +18,7 @@ from typing import Any
 import discord
 from discord.ext import commands, tasks
 
-from cogs import _site, _site_people, _site_server
+from cogs import _site, _site_events, _site_people, _site_pets, _site_server, _site_setup
 from cogs._site import Oops
 from common import ids, storage
 
@@ -44,6 +44,7 @@ class Website(commands.Cog):
         self._trouble: list[dict[str, Any]] = []
         self._looked_at = 0.0
         self._quiet = False
+        self._unread: set[str] = set()
 
     async def cog_load(self) -> None:
         self.poll.start()
@@ -101,6 +102,9 @@ class Website(commands.Cog):
             return await _site_server.post(guild, self.site, job)
         if kind in _site_people.KINDS:
             return await _site_people.do(self.bot, guild, job)
+        for part in (_site_events, _site_pets, _site_setup):
+            if kind in part.KINDS:
+                return await part.do(self.bot, guild, self.site, job)
         if kind in _site_server.KINDS:
             return await _site_server.do(self.bot, guild, job)
         if kind == "look":
@@ -144,10 +148,29 @@ class Website(commands.Cog):
 
     # ── the round trip ────────────────────────────────────────────────────
 
+    async def _server(self, guild: Any) -> dict[str, Any]:
+        """One part that can't be read leaves the others to be shown."""
+        out = _site_server.picture(self.bot, guild)
+        for name, look in (
+            ("events", lambda: _site_events.picture(guild)),
+            ("pets", lambda: asyncio.to_thread(_site_pets.picture, guild)),
+            ("setup", lambda: asyncio.to_thread(_site_setup.picture, self.bot, guild)),
+        ):
+            try:
+                more = await look()
+                self._unread.discard(name)
+            except Exception:
+                if name not in self._unread:        # once, and not every ten seconds
+                    log.exception("could not read the %s for the admin panel", name)
+                self._unread.add(name)
+                continue
+            out.update({"pets": more} if name == "pets" else more)
+        return out
+
     async def sync(self, guild: Any) -> list[dict[str, Any]]:
         now = {
             "state": self._state(guild), "members": _site_people.listing(self.bot, guild),
-            "server": _site_server.picture(self.bot, guild) if guild.chunked else None,
+            "server": await self._server(guild) if guild.chunked else None,
         }
         late = time.time() - self._sent_at > STATE_EVERY
         news = {k: v for k, v in now.items() if v is not None and (v != self._sent.get(k) or (k == "state" and late))}
@@ -170,6 +193,8 @@ class Website(commands.Cog):
         try:
             if await self.work(guild, await self.sync(guild)):
                 await self.sync(guild)
+            # After everything that somebody is waiting for.
+            await _site_pets.send_pictures(self.site)
             self._quiet = False
         except Oops:
             self._quiet = True      # _site has said so in the log
