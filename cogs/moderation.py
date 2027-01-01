@@ -170,7 +170,7 @@ class MittensModeration(commands.Cog):
             return
         mod = interaction.user
         await cog._send_log(  # type: ignore[attr-defined]
-            interaction.guild, title, color=discord.Color.dark_orange(),
+            interaction.guild, title,
             fields=[*fields, ("By", f"{mod.mention} (`{mod.id}`)", True)],
         )
 

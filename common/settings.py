@@ -40,8 +40,6 @@ CHANNELS: tuple[ChannelSetting, ...] = (
                    ids.ADMIN_COMMAND_CHANNEL_ID, private=True),
     ChannelSetting("backup", "Weekly backup", "Off until you pick a private channel",
                    None, private=True),
-    ChannelSetting("modlog", "Mod log", "Deletions, role changes, timeouts",
-                   1440788870663770302, private=True),
     ChannelSetting("levelups", "Level-ups", "Members reaching the level cap", ids.GENERAL_CHANNEL_ID),
     ChannelSetting("birthdays", "Birthdays", "Birthday wishes", 1437582015925850239),
     ChannelSetting("welcome", "Joins and leaves", "Welcome and goodbye posts", 1440723935220994048),

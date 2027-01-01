@@ -8,7 +8,8 @@ from typing import Iterable, Optional, List, Tuple
 
 import discord
 
-from common import ids, settings
+from cogs import _site_log
+from common import ids
 from discord.ext import commands
 
 GUILD_ID = ids.GUILD_ID
@@ -34,7 +35,7 @@ class ModLogs(commands.Cog):
     """
     Mittens' Moderation Logs
 
-    Logs (as embeds in #logs):
+    Writes down, for the admin panel's Server log:
       • Message deletes / bulk deletes / edits
       • Reactions add/remove
       • Pins / unpins
@@ -52,53 +53,21 @@ class ModLogs(commands.Cog):
     # ──────────────────────────────────────────────────────────────
     # Helpers
     # ──────────────────────────────────────────────────────────────
-    def _get_log_channel(self, guild: Optional[discord.Guild]) -> Optional[discord.TextChannel]:
-        if not guild or guild.id != GUILD_ID:
-            return None
-        ch = guild.get_channel(settings.channel_id("modlog"))
-        if isinstance(ch, discord.TextChannel):
-            return ch
-        return None
-
     async def _send_log(
         self,
         guild: Optional[discord.Guild],
         title: str,
         description: Optional[str] = None,
         *,
-        color: discord.Color = discord.Color.blurple(),
         fields: Optional[List[Tuple[str, str, bool]]] = None,
-        timestamp: Optional[datetime.datetime] = None,
-        footer: Optional[str] = None,
-    ):
-        channel = self._get_log_channel(guild)
-        if not channel:
+    ) -> None:
+        """To the admin panel's Server log, and nowhere in Discord."""
+        if guild is None or guild.id != GUILD_ID:
             return
-
-        embed = discord.Embed(
-            title=title,
-            description=_shorten(description or "", 2000) if description else None,
-            color=color,
-        )
-        embed.timestamp = timestamp or discord.utils.utcnow()
-
-        if fields:
-            for name, value, inline in fields:
-                if value is None or value == "":
-                    continue
-                embed.add_field(name=name, value=_shorten(value, 1024), inline=inline)
-
-        if footer:
-            embed.set_footer(text=_shorten(footer, 128))
-
         try:
-            await channel.send(embed=embed)
-        except discord.Forbidden:
-            LOG.warning("No permission to send log embed to channel %s", channel.id)
-        except discord.HTTPException as exc:
-            LOG.warning("HTTP error sending log embed to channel %s: %s", channel.id, exc)
+            _site_log.add(guild, title, description, fields or [])
         except Exception:
-            LOG.exception("Unexpected error sending log embed to channel %s", channel.id)
+            LOG.exception("could not write down: %s", title)
 
     @commands.Cog.listener()
     async def on_audit_log_entry_create(self, entry: discord.AuditLogEntry):
@@ -151,7 +120,6 @@ class ModLogs(commands.Cog):
             return
 
         # Ignore very old uncached system things, but log normal messages
-        content = message.content or "*no content*"
         attach_info = ""
         if message.attachments:
             names = ", ".join(a.filename for a in message.attachments[:5])
@@ -176,13 +144,10 @@ class ModLogs(commands.Cog):
         fields.append(("Deleted by", deleter_str, True))
         fields.append(("Created at", discord.utils.format_dt(message.created_at, style='F'), True))
 
-        desc = _shorten(content, 1900)
         await self._send_log(
             message.guild,
-            "🗑 Message deleted",
-            description=f"```{desc}```" if desc else "*no text*",
-            color=discord.Color.red(),
-            fields=fields,
+            "Message deleted",
+            fields=[("Message", message.content, False), *fields],
         )
 
     @commands.Cog.listener()
@@ -208,10 +173,9 @@ class ModLogs(commands.Cog):
 
         await self._send_log(
             guild,
-            "🧹 Bulk message delete",
-            description="\n".join(preview_lines),
-            color=discord.Color.dark_red(),
+            "Bulk message delete",
             fields=[
+                ("Messages", "\n".join(preview_lines), False),
                 ("Channel", channel.mention, True),
                 ("Count", str(count), True),
             ],
@@ -228,24 +192,16 @@ class ModLogs(commands.Cog):
         if not isinstance(before.channel, discord.TextChannel | discord.Thread):
             return
 
-        before_text = before.content or "*no content*"
-        after_text = after.content or "*no content*"
-
-        desc = (
-            f"**Before:**\n```{_shorten(before_text, 900)}```\n"
-            f"**After:**\n```{_shorten(after_text, 900)}```"
-        )
-
         await self._send_log(
             before.guild,
-            "✏️ Message edited",
-            description=desc,
-            color=discord.Color.orange(),
+            "Message edited",
             fields=[
+                ("Before", before.content, False),
+                ("After", after.content, False),
                 ("Author", f"{before.author.mention} (`{before.author.id}`)", True),
                 ("Channel", before.channel.mention, True),
                 ("Message ID", f"`{before.id}`", True),
-                ("Jump", f"[Jump to message]({before.jump_url})", False),
+                ("Link", before.jump_url, False),
             ],
         )
 
@@ -264,9 +220,8 @@ class ModLogs(commands.Cog):
 
         await self._send_log(
             guild,
-            "📌 Pins updated",
+            "Pins updated",
             description=f"Pins changed in {text}.",
-            color=discord.Color.gold(),
             fields=[
                 ("Channel", text, True),
                 ("Last pin at", when, True),
@@ -331,9 +286,8 @@ class ModLogs(commands.Cog):
 
         await self._send_log(
             guild,
-            "🧬 Member updated",
+            "Member updated",
             description=None,
-            color=discord.Color.blue(),
             fields=fields,
         )
 
@@ -364,9 +318,8 @@ class ModLogs(commands.Cog):
 
         await self._send_log(
             guild,
-            "🧿 User profile updated",
+            "User profile updated",
             description=None,
-            color=discord.Color.teal(),
             fields=fields,
         )
 
@@ -391,8 +344,7 @@ class ModLogs(commands.Cog):
 
         await self._send_log(
             guild,
-            "⛔ User banned",
-            color=discord.Color.dark_red(),
+            "User banned",
             fields=fields,
         )
 
@@ -414,8 +366,7 @@ class ModLogs(commands.Cog):
 
         await self._send_log(
             guild,
-            "✅ User unbanned",
-            color=discord.Color.green(),
+            "User unbanned",
             fields=fields,
         )
 
@@ -438,8 +389,7 @@ class ModLogs(commands.Cog):
 
         await self._send_log(
             guild,
-            "🥾 Member kicked",
-            color=discord.Color.dark_orange(),
+            "Member kicked",
             fields=fields,
         )
 
@@ -456,9 +406,8 @@ class ModLogs(commands.Cog):
         name = getattr(channel, "mention", None) or f"#{getattr(channel, 'name', '?')}"
         await self._send_log(
             guild,
-            "📂 Channel created",
+            "Channel created",
             description=f"{name} ({kind}) created.",
-            color=discord.Color.green(),
         )
 
     @commands.Cog.listener()
@@ -471,9 +420,8 @@ class ModLogs(commands.Cog):
         name = f"#{getattr(channel, 'name', '?')}"
         await self._send_log(
             guild,
-            "🗑 Channel deleted",
+            "Channel deleted",
             description=f"{name} ({kind}) deleted.",
-            color=discord.Color.dark_red(),
         )
 
     @commands.Cog.listener()
@@ -500,9 +448,8 @@ class ModLogs(commands.Cog):
         name = getattr(after, "mention", None) or f"#{getattr(after, 'name', '?')}"
         await self._send_log(
             guild,
-            "🛠 Channel updated",
+            "Channel updated",
             description=f"{name}\n" + "\n".join(changes),
-            color=discord.Color.blurple(),
         )
 
     @commands.Cog.listener()
@@ -514,9 +461,8 @@ class ModLogs(commands.Cog):
         parent = thread.parent.mention if thread.parent else "Unknown"
         await self._send_log(
             guild,
-            "🧵 Thread created",
+            "Thread created",
             description=f"{thread.mention} in {parent}",
-            color=discord.Color.green(),
         )
 
     @commands.Cog.listener()
@@ -528,9 +474,8 @@ class ModLogs(commands.Cog):
         parent = thread.parent.mention if thread.parent else "Unknown"
         await self._send_log(
             guild,
-            "✂️ Thread deleted",
+            "Thread deleted",
             description=f"#{thread.name} from {parent}",
-            color=discord.Color.dark_red(),
         )
 
     @commands.Cog.listener()
@@ -552,9 +497,8 @@ class ModLogs(commands.Cog):
 
         await self._send_log(
             guild,
-            "🧵 Thread updated",
+            "Thread updated",
             description=f"{after.mention}\n" + "\n".join(changes),
-            color=discord.Color.blurple(),
         )
 
     # ──────────────────────────────────────────────────────────────
@@ -607,9 +551,8 @@ class ModLogs(commands.Cog):
 
         await self._send_log(
             guild,
-            "🎧 Voice state updated",
+            "Voice state updated",
             description=f"{member.mention}\n" + "\n".join(desc_lines),
-            color=discord.Color.dark_teal(),
         )
 
     # ──────────────────────────────────────────────────────────────
@@ -641,9 +584,8 @@ class ModLogs(commands.Cog):
 
         await self._send_log(
             after,
-            "🏰 Server updated",
+            "Server updated",
             description="\n".join(changes),
-            color=discord.Color.purple(),
         )
 
 

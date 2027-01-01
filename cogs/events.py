@@ -113,7 +113,7 @@ EVENT_LOCATION_MAX = 100
 THREAD_NAME_MAX = 100
 
 THREAD_LINE = "\n\n💬 Discussion thread: "
-MAX_REPEATS = 8
+MAX_REPEATS = 50      # Discord holds 100 events at once
 
 
 # ──────────────────────────────────────────────────────────────
@@ -201,6 +201,11 @@ def _opening_post(name: str, description: str, start_unix: int, event_link: str)
         f"📅 Event: {event_link}\n\n"
         f"Use this thread to chat about it."
     )
+
+
+def notes_of(opening: str) -> str:
+    """The description, from what `_opening_post` wrote."""
+    return opening.split("\n\n", 1)[-1].split("🗓️ Starts ", 1)[0].strip()
 
 
 def _with_thread_link(description: str, thread_link: Optional[str]) -> str:
@@ -866,7 +871,7 @@ class EventsCog(commands.Cog):
 
     @app_commands.command(name="event_repeat", description="Copy an upcoming event to the weeks after it.")
     @app_commands.describe(
-        event="Which event", every="How far apart", times="How many more to add (1–8)"
+        event="Which event", every="How far apart", times="How many more to add (1–50)"
     )
     @app_commands.choices(every=[
         app_commands.Choice(name="every week", value=1),
