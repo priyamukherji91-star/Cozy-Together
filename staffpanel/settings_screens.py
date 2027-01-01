@@ -124,9 +124,13 @@ class ChannelScreen(AdminScreen):
             return await _fail(interaction, NOT_SAVED)
         log.info("[settings] %s set to %s by %s", self.setting.key, value, interaction.user.id)
         await self.go(interaction, ChannelsScreen(self.session, self.origin))
-        cog = interaction.client.get_cog("WelcomeSetup")
-        if self.setting.key == "activity_pings" and cog is not None:
-            await cog.refresh_role_menus(interaction.guild)     # the menu names the channel
+        from cogs import _site, _site_server  # noqa: PLC0415
+
+        try:
+            await _site_server.settings_changed(interaction.client, interaction.guild, self.setting.key)
+        except (_site.Oops, discord.HTTPException):
+            log.exception("[settings] %s is saved, but what's posted couldn't be moved", self.setting.key)
+            await interaction.followup.send("Saved, but I couldn't post the ticket button there.", ephemeral=True)
 
     def embed(self) -> discord.Embed:
         cid = settings.channel_id(self.setting.key)
@@ -286,14 +290,27 @@ def _loops(bot: Any) -> list[str]:
     return stopped
 
 
-def health_embed(bot: Any, guild: discord.Guild) -> discord.Embed:
+def _wanted() -> set[str]:
     root = Path(__file__).resolve().parent.parent / "cogs"
-    wanted = {f"cogs.{p.stem}" for p in root.glob("*.py") if not p.name.startswith("_")}
-    missing = sorted(n.split(".")[1] for n in wanted - set(bot.extensions))
-    wrong = [f"Not loaded: {name}" for name in missing]
-    wrong += [f"Stopped: {name}" for name in _loops(bot)]
-    wrong += [f"Can't read {Path(p).name}" for p in storage.unreadable()]
-    wrong += settings.problems(guild)
+    return {f"cogs.{p.stem}" for p in root.glob("*.py") if not p.name.startswith("_")}
+
+
+def _missing(bot: Any) -> list[str]:
+    return sorted(n.split(".")[1] for n in _wanted() - set(bot.extensions))
+
+
+def troubles(bot: Any, guild: discord.Guild) -> list[str]:
+    """Everything that is wrong, for this screen and the website's Health page."""
+    return [
+        *(f"Not loaded: {name}" for name in _missing(bot)),
+        *(f"Stopped: {name}" for name in _loops(bot)),
+        *(f"Can't read {Path(p).name}" for p in storage.unreadable()),
+        *settings.problems(guild),
+    ]
+
+
+def health_embed(bot: Any, guild: discord.Guild) -> discord.Embed:
+    wanted, missing, wrong = _wanted(), _missing(bot), troubles(bot, guild)
 
     backup = bot.get_cog("Backup")
     daily, weekly = backup.last_backups() if backup else (None, None)

@@ -121,6 +121,19 @@ def audit_reason(actor: discord.Member, reason: str | None = None) -> str:
     who = f"by {actor} ({actor.id})"
     return f"{who}: {reason}"[:512] if reason else who
 
+async def give_warning(member: discord.Member, by: int, reason: str) -> tuple[int, int, bool] | None:
+    """Write it down and DM it to them: its number, how many they have now, and
+    whether it reached them. None if it couldn't be saved, and then it isn't given."""
+    number = mod_history.record(member.guild.id, member.id, "warning", by, reason)
+    if number is None:
+        return None
+    total = sum(1 for row in mod_history.entries(member.guild.id, member.id) if row["kind"] == "warning")
+    try:
+        await member.send(f"⚠️ You've been warned in **{member.guild.name}**: {reason}")
+        return number, total, True
+    except discord.HTTPException:
+        return number, total, False
+
 async def _deny(inter: discord.Interaction, text: str):
     try:
         await inter.response.send_message(text, ephemeral=True)
@@ -299,19 +312,13 @@ class MittensModeration(commands.Cog):
             return await _deny(interaction, f"{user.display_name} isn't below you. Mittens won't swat upwards.")
 
         await interaction.response.defer(ephemeral=True, thinking=True)
-        number = mod_history.record(user.guild.id, user.id, "warning", interaction.user.id, reason)
-        if number is None:
+        given = await give_warning(user, interaction.user.id, reason)
+        if given is None:
             return await interaction.followup.send(
                 "I couldn't save that, so no warning was given. Try again in a moment.", ephemeral=True
             )
-        total = sum(
-            1 for row in mod_history.entries(user.guild.id, user.id) if row["kind"] == "warning"
-        )
-        try:
-            await user.send(f"⚠️ You've been warned in **{user.guild.name}**: {reason}")
-            told = "They've been told by DM."
-        except discord.HTTPException:
-            told = "Their DMs are closed, so **they don't know yet**."
+        number, total, reached = given
+        told = "They've been told by DM." if reached else "Their DMs are closed, so **they don't know yet**."
         await interaction.followup.send(
             f"Warning #{number} saved for {user.display_name}. That makes {total}. {told}",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
